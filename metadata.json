@@ -1,0 +1,6 @@
+{
+  "name": "Struttura60",
+  "description": "Gestionale pratico per il calcolo dei carichi, la progettazione in pianta 2D e il computo materiali di controsoffitti modulari 60x60.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

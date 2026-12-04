@@ -1,0 +1,1439 @@
+import React, { useEffect, useState } from 'react';
+import { ChevronDown, ChevronUp, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  ANCHOR_PRESETS,
+  HANGER_PRESETS,
+  PANEL_PRESETS,
+  PROFILE_PRESETS,
+} from '../engine/catalog';
+import { buildRoomGeometry } from '../engine/roomGeometry';
+import {
+  AbbassoMode,
+  CurvedWallsMap,
+  CutCorner,
+  GridAlignment,
+  GridOrientation,
+  ObstacleShape,
+  ObstacleType,
+  OuterWallSide,
+  ProfileSystemId,
+  RoomConfig,
+  RoomObstacle,
+  RoomShape,
+  StructuralResult,
+  WallOpening,
+  WallOpeningType,
+} from '../types/ceiling';
+
+interface RoomConfigPanelProps {
+  room: RoomConfig;
+  result: StructuralResult;
+  onChange: (patch: Partial<RoomConfig>) => void;
+  onApplyAutoFraming: () => void;
+  selectedObstacleId?: string | null;
+  onSelectObstacle?: (id: string | null) => void;
+  selectedOpeningId?: string | null;
+  onSelectOpening?: (id: string | null) => void;
+}
+
+const OBSTACLE_TYPE_LABELS: Record<ObstacleType, string> = {
+  colonna: 'Colonna / Pilastro',
+  scala: 'Vano Scala',
+  muro: 'Muro / Tramezzo',
+  rientranza: 'Rientranza / Cavedio',
+  soppalco: 'Soppalco',
+  abbasso: 'Abbasso / Veletta',
+};
+
+interface MmInputProps {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChangeValue: (n: number) => void;
+}
+
+const MmInput: React.FC<MmInputProps> = ({ value, min, max, step, onChangeValue }) => {
+  const [draft, setDraft] = useState<string>(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      type="number"
+      value={focused ? draft : value}
+      min={min}
+      max={max}
+      step={step}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(String(value));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const parsed = parseFloat(raw);
+        if (!Number.isNaN(parsed) && parsed >= min && parsed <= max) {
+          onChangeValue(parsed);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = parseFloat(draft);
+        if (Number.isNaN(parsed)) {
+          setDraft(String(value));
+          return;
+        }
+        const clamped = Math.min(max, Math.max(min, parsed));
+        onChangeValue(clamped);
+        setDraft(String(clamped));
+      }}
+      className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+    />
+  );
+};
+
+export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
+  room,
+  result,
+  onChange,
+  onApplyAutoFraming,
+  selectedObstacleId,
+  onSelectObstacle,
+  selectedOpeningId,
+  onSelectOpening,
+}) => {
+  const [localExpandedObsId, setLocalExpandedObsId] = useState<string | null>(
+    room.obstacles[0]?.id || null
+  );
+  const [localExpandedOpId, setLocalExpandedOpId] = useState<string | null>(null);
+  const [selectedOuterSide, setSelectedOuterSide] = useState<OuterWallSide>('top');
+
+  const geomInfo = buildRoomGeometry(room, 16);
+  const activeOuterSpec =
+    geomInfo.wallSpecs.find((w) => w.side === selectedOuterSide) || geomInfo.wallSpecs[0];
+
+  const handleSetOuterWallBulge = (side: OuterWallSide, rawVal: number) => {
+    const spec = geomInfo.wallSpecs.find((w) => w.side === side);
+    const maxOut = spec ? spec.maxOutwardMm : 3000;
+    const maxIn = spec ? spec.maxInwardMm : 1200;
+    const val = Math.round(Math.max(-maxIn, Math.min(maxOut, rawVal)));
+    const next: CurvedWallsMap = { ...(room.curvedWalls || {}) };
+    if (Math.abs(val) < 10) {
+      delete next[side];
+    } else {
+      next[side] = val;
+    }
+    onChange({ curvedWalls: Object.keys(next).length > 0 ? next : undefined });
+  };
+
+  const expandedObsId =
+    selectedObstacleId !== undefined ? selectedObstacleId : localExpandedObsId;
+
+  const setExpanded = (id: string | null) => {
+    setLocalExpandedObsId(id);
+    onSelectObstacle?.(id);
+  };
+
+  const numInput = (
+    value: number,
+    min: number,
+    max: number,
+    step: number,
+    onVal: (n: number) => void
+  ) => <MmInput value={value} min={min} max={max} step={step} onChangeValue={onVal} />;
+
+  const handleAddObstacle = (
+    type: ObstacleType,
+    presetShape: ObstacleShape = 'rect'
+  ) => {
+    const id = `obs-${Date.now()}`;
+    const count = (room.obstacles || []).filter((o) => o.type === type).length + 1;
+    const Lx = Math.max(1200, room.lengthMm);
+    const Ly = Math.max(1200, room.widthMm);
+    const ceilH = result.effectiveCeilingHeightMm;
+
+    let newObs: RoomObstacle;
+    switch (type) {
+      case 'colonna':
+        newObs = {
+          id,
+          type,
+          label: `Pilastro ${count}`,
+          xMm: Math.round(Lx * 0.4),
+          yMm: Math.round(Ly * 0.4),
+          widthMm: 400,
+          depthMm: 400,
+          shape: presetShape,
+        };
+        break;
+      case 'scala':
+        if (presetShape === 'round') {
+          const diam = Math.min(1600, Math.min(Lx, Ly) - 200);
+          newObs = {
+            id,
+            type,
+            label: `Chiocciola ${count}`,
+            xMm: Math.max(0, Lx - diam - 200),
+            yMm: 200,
+            widthMm: Math.max(800, diam),
+            depthMm: Math.max(800, diam),
+            shape: 'round',
+          };
+        } else {
+          newObs = {
+            id,
+            type,
+            label: `Scala ${count}`,
+            xMm: Math.max(0, Lx - 1400),
+            yMm: 0,
+            widthMm: 1400,
+            depthMm: Math.min(Ly, 2800),
+            shape: 'rect',
+          };
+        }
+        break;
+      case 'muro':
+        if (presetShape === 'round') {
+          newObs = {
+            id,
+            type,
+            label: `Muro Curvo ${count}`,
+            xMm: Math.round(Math.max(0, Lx * 0.25)),
+            yMm: Math.round(Math.max(0, Ly * 0.2)),
+            widthMm: Math.min(Lx, 2400),
+            depthMm: Math.min(Ly, 1000),
+            shape: 'round',
+            wallThicknessMm: 150,
+            rotationDeg: 0,
+          };
+        } else {
+          newObs = {
+            id,
+            type,
+            label: `Muro Interno ${count}`,
+            xMm: Math.round(Lx * 0.5),
+            yMm: 0,
+            widthMm: 150,
+            depthMm: Math.min(Ly, 2400),
+            shape: 'rect',
+            rotationDeg: 0,
+          };
+        }
+        break;
+      case 'rientranza':
+        newObs = {
+          id,
+          type,
+          label: `Rientranza ${count}`,
+          xMm: Math.round(Lx * 0.35),
+          yMm: 0,
+          widthMm: 1200,
+          depthMm: 800,
+        };
+        break;
+      case 'soppalco':
+        newObs = {
+          id,
+          type,
+          label: `Soppalco ${count}`,
+          xMm: 0,
+          yMm: 0,
+          widthMm: Math.min(Lx, 2400),
+          depthMm: Math.min(Ly, 2400),
+          elevationMm: Math.max(1900, Math.min(ceilH - 100, 2300)),
+        };
+        break;
+      case 'abbasso':
+      default: {
+        const defW = Math.min(Lx, Math.max(1200, Math.round((Lx * 0.55) / 100) * 100));
+        const defD = Math.min(Ly, Math.max(900, Math.round((Ly * 0.32) / 100) * 100));
+        newObs = {
+          id,
+          type: 'abbasso',
+          label: `Ribasso ${count}`,
+          xMm: Math.round((Lx - defW) / 2 / 50) * 50,
+          yMm: Ly > defD + 400 ? 200 : 0,
+          widthMm: defW,
+          depthMm: defD,
+          elevationMm: Math.max(1850, ceilH - 300),
+          abbassoMode: 'controsoffitto',
+        };
+        break;
+      }
+    }
+
+    onChange({ obstacles: [...(room.obstacles || []), newObs] });
+    setExpanded(id);
+  };
+
+  const handleUpdateObstacle = (obsId: string, patch: Partial<RoomObstacle>) => {
+    onChange({
+      obstacles: (room.obstacles || []).map((o) =>
+        o.id === obsId ? { ...o, ...patch } : o
+      ),
+    });
+  };
+
+  const handleDeleteObstacle = (obsId: string) => {
+    onChange({
+      obstacles: (room.obstacles || []).filter((o) => o.id !== obsId),
+    });
+    if (expandedObsId === obsId) setExpanded(null);
+  };
+
+  const expandedOpId =
+    selectedOpeningId !== undefined ? selectedOpeningId : localExpandedOpId;
+
+  const setExpandedOp = (id: string | null) => {
+    setLocalExpandedOpId(id);
+    onSelectOpening?.(id);
+    if (id) onSelectObstacle?.(null);
+  };
+
+  const handleAddOpening = (type: WallOpeningType) => {
+    const id = `op-${Date.now()}`;
+    const existing = room.openings || [];
+    const count = existing.filter((o) => o.type === type).length + 1;
+    const defaultSide: OuterWallSide =
+      type === 'finestra' ? 'bottom' : type === 'saracinesca' ? 'top' : 'left';
+    const spec = geomInfo.wallSpecs.find((w) => w.side === defaultSide) || geomInfo.wallSpecs[0];
+    const maxSpan = spec ? Math.round(Math.abs(spec.bulgeMm) >= 10 ? spec.arcLengthMm : spec.chordMm) : room.lengthMm;
+    const widthMm =
+      type === 'saracinesca'
+        ? Math.max(400, Math.min(2800, Math.max(1800, maxSpan - 300)))
+        : type === 'porta-doppia'
+        ? Math.min(1600, Math.max(1000, maxSpan - 400))
+        : type === 'porta'
+        ? Math.min(900, Math.max(700, maxSpan - 400))
+        : Math.min(1400, Math.max(800, maxSpan - 400));
+    const clampedW = Math.max(400, Math.min(maxSpan - 100, widthMm));
+    const offsetMm = Math.max(50, Math.round((maxSpan - clampedW) / 2 / 50) * 50);
+
+    const newOp: WallOpening = {
+      id,
+      type,
+      side: spec ? spec.side : defaultSide,
+      label:
+        type === 'porta'
+          ? `Porta ${count}`
+          : type === 'porta-doppia'
+          ? `Porta Doppia ${count}`
+          : type === 'saracinesca'
+          ? `Saracinesca ${count}`
+          : `Finestra ${count}`,
+      offsetMm,
+      widthMm: clampedW,
+      heightMm:
+        type === 'finestra'
+          ? 1300
+          : type === 'saracinesca'
+          ? Math.min(2400, Math.max(1900, result.effectiveRoomHeightMm - 150))
+          : 2100,
+      sillHeightMm: type === 'finestra' ? 900 : 0,
+      swingInward: true,
+    };
+
+    onChange({ openings: [...existing, newOp] });
+    setExpandedOp(id);
+  };
+
+  const handleUpdateOpening = (opId: string, patch: Partial<WallOpening>) => {
+    onChange({
+      openings: (room.openings || []).map((op) =>
+        op.id === opId ? { ...op, ...patch } : op
+      ),
+    });
+  };
+
+  const handleDeleteOpening = (opId: string) => {
+    onChange({
+      openings: (room.openings || []).filter((op) => op.id !== opId),
+    });
+    if (expandedOpId === opId) setExpandedOp(null);
+  };
+
+  const obstacles = room.obstacles || [];
+  const openings = room.openings || [];
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
+      {/* Room Identity & Geometry + Heights */}
+      <div className="p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900">Dimensioni e Altezze Stanza</h3>
+          <span className="font-mono tabular-nums text-xs text-slate-500">
+            {result.areaNetM2.toFixed(2)} m² · Perim. {result.perimeterM.toFixed(2)} m
+          </span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Codice</label>
+            <input
+              type="text"
+              value={room.code}
+              onChange={(e) => onChange({ code: e.target.value })}
+              className="w-full px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+            />
+          </div>
+          <div className="col-span-2">
+            <label className="block text-xs font-medium text-slate-600 mb-1">Nome Stanza</label>
+            <input
+              type="text"
+              value={room.name}
+              onChange={(e) => onChange({ name: e.target.value })}
+              className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Forma Stanza</label>
+          <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded border border-slate-200">
+            {(['rect', 'L'] as RoomShape[]).map((sh) => (
+              <button
+                key={sh}
+                type="button"
+                onClick={() => onChange({ shape: sh })}
+                className={`py-1 text-xs font-medium rounded transition-colors ${
+                  room.shape === sh
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {sh === 'rect' ? 'Rettangolare' : 'Pianta a L'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Lunghezza Lx (mm)</label>
+            {numInput(room.lengthMm, 1200, 30000, 100, (v) => onChange({ lengthMm: v }))}
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Larghezza Ly (mm)</label>
+            {numInput(room.widthMm, 1200, 30000, 100, (v) => onChange({ widthMm: v }))}
+          </div>
+        </div>
+
+        {room.shape === 'L' && (
+          <div className="pt-2 border-t border-slate-100 space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Ritaglio Lx (mm)</label>
+                {numInput(room.cutLengthMm, 600, Math.max(600, room.lengthMm - 600), 100, (v) =>
+                  onChange({ cutLengthMm: v })
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Ritaglio Ly (mm)</label>
+                {numInput(room.cutWidthMm, 600, Math.max(600, room.widthMm - 600), 100, (v) =>
+                  onChange({ cutWidthMm: v })
+                )}
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Posizione Rientranza</label>
+              <select
+                value={room.cutCorner}
+                onChange={(e) => onChange({ cutCorner: e.target.value as CutCorner })}
+                className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+              >
+                <option value="top-right">Alto Destra</option>
+                <option value="top-left">Alto Sinistra</option>
+                <option value="bottom-right">Basso Destra</option>
+                <option value="bottom-left">Basso Sinistra</option>
+              </select>
+            </div>
+          </div>
+        )}
+
+        {/* Muri Esterni Curvi */}
+        <div className="pt-2 border-t border-slate-100 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-medium text-slate-700">Muri Esterni Curvi</label>
+            <span className="text-[11px] text-slate-500">
+              {result.curvedWallSummaries.length > 0
+                ? `${result.curvedWallSummaries.length} ${result.curvedWallSummaries.length === 1 ? 'parete curva' : 'pareti curve'}`
+                : 'Seleziona parete o trascina nodo in 2D'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1 p-0.5 bg-slate-100 rounded border border-slate-200">
+            {(
+              [
+                { side: 'top', label: 'Nord' },
+                { side: 'right', label: 'Est' },
+                { side: 'bottom', label: 'Sud' },
+                { side: 'left', label: 'Ovest' },
+              ] as Array<{ side: OuterWallSide; label: string }>
+            ).map(({ side, label }) => {
+              const bulge = Math.round(room.curvedWalls?.[side] || 0);
+              const isActive = selectedOuterSide === side;
+              return (
+                <button
+                  key={side}
+                  type="button"
+                  onClick={() => setSelectedOuterSide(side)}
+                  className={`py-1 px-1 text-xs font-medium rounded transition-colors ${
+                    isActive
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {bulge !== 0 && (
+                    <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-blue-600 align-middle" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeOuterSpec && (
+            <div className="bg-slate-50/70 border border-slate-200 rounded p-2.5 space-y-2">
+              <div className="grid grid-cols-2 gap-2 items-end">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                    Freccia Curva (mm)
+                  </label>
+                  {numInput(
+                    Math.round(activeOuterSpec.bulgeMm),
+                    -activeOuterSpec.maxInwardMm,
+                    activeOuterSpec.maxOutwardMm,
+                    50,
+                    (v) => handleSetOuterWallBulge(selectedOuterSide, v)
+                  )}
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-slate-600 leading-snug pb-1">
+                  {Math.abs(activeOuterSpec.bulgeMm) >= 10 ? (
+                    <>
+                      <div>Arco {(activeOuterSpec.arcLengthMm / 1000).toFixed(2)} m</div>
+                      <div>Raggio {(activeOuterSpec.radiusMm / 1000).toFixed(2)} m</div>
+                    </>
+                  ) : (
+                    <div>Parete dritta ({(activeOuterSpec.chordMm / 1000).toFixed(2)} m)</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1">
+                {[0, 600, 1000, 1500, -500].map((val) => {
+                  const clamped = Math.max(
+                    -activeOuterSpec.maxInwardMm,
+                    Math.min(activeOuterSpec.maxOutwardMm, val)
+                  );
+                  const currentVal = Math.round(activeOuterSpec.bulgeMm);
+                  const isCurrent = (val === 0 && currentVal === 0) || (val !== 0 && currentVal === clamped);
+                  return (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => handleSetOuterWallBulge(selectedOuterSide, clamped)}
+                      className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
+                        isCurrent
+                          ? 'bg-blue-700 text-white border-blue-700'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {val === 0 ? 'Dritto' : val > 0 ? `+${clamped}` : `${clamped}`}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Heights: Altezza Stanza & Altezza Controsoffitto -> Plenum */}
+        <div className="pt-2 border-t border-slate-100 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Altezza Stanza (mm)
+              </label>
+              {numInput(room.roomHeightMm, 2000, 9000, 50, (v) => {
+                const clampedCeil = Math.min(room.ceilingHeightMm, v - 80);
+                onChange({ roomHeightMm: v, ceilingHeightMm: clampedCeil });
+              })}
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Alt. Controsoffitto (mm)
+              </label>
+              {numInput(room.ceilingHeightMm, 1800, Math.max(1800, room.roomHeightMm - 80), 50, (v) =>
+                onChange({ ceilingHeightMm: v })
+              )}
+            </div>
+          </div>
+
+          <div className="bg-slate-50 border border-slate-200 rounded px-3 py-2 flex items-center justify-between text-xs">
+            <span className="text-slate-600">Plenum calcolato (intercapedine):</span>
+            <span className="font-mono tabular-nums font-semibold text-slate-900">
+              {result.effectivePlenumMm} mm · pendini ~{result.hangerCutLengthMm} mm
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Obblighi e Vincoli della Stanza */}
+      <div className="p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900">Obblighi, Vincoli e Abbassi</h3>
+          <span className="font-mono tabular-nums text-xs text-slate-500">
+            {obstacles.length} {obstacles.length === 1 ? 'elemento' : 'elementi'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          {(
+            [
+              { type: 'colonna', shape: 'rect', label: 'Colonna' },
+              { type: 'scala', shape: 'rect', label: 'Scala' },
+              { type: 'scala', shape: 'round', label: 'Chiocciola' },
+              { type: 'muro', shape: 'rect', label: 'Muro' },
+              { type: 'muro', shape: 'round', label: 'Muro Curvo' },
+              { type: 'rientranza', shape: 'rect', label: 'Rientranza' },
+              { type: 'soppalco', shape: 'rect', label: 'Soppalco' },
+              { type: 'abbasso', shape: 'rect', label: 'Abbasso' },
+            ] as Array<{ type: ObstacleType; shape: ObstacleShape; label: string }>
+          ).map((btn) => (
+            <button
+              key={`${btn.type}-${btn.shape}`}
+              type="button"
+              onClick={() => handleAddObstacle(btn.type, btn.shape)}
+              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3 shrink-0 text-blue-700" />
+              <span>{btn.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {obstacles.length === 0 ? (
+          <div className="text-xs text-slate-500 py-1">
+            Nessun vincolo inserito. Aggiungi colonne, scale (dritte o a chiocciola), muri (lineari o arrotondati), rientranze, soppalchi o abbassi.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="text-[11px] text-slate-500">
+              Trascina muri, obblighi, maniglie e rotazione direttamente sulla pianta 2D oppure modifica qui.
+            </div>
+            <div className="border border-slate-200 rounded divide-y divide-slate-200">
+              {obstacles.map((obs) => {
+                const isOpen = expandedObsId === obs.id;
+                const isRound =
+                  (obs.type === 'colonna' || obs.type === 'scala') && obs.shape === 'round';
+                const maxSideRound = Math.min(room.lengthMm, room.widthMm);
+                return (
+                  <div key={obs.id} className="bg-white">
+                    <div
+                      className={`px-3 py-2 flex items-center justify-between gap-2 ${
+                        isOpen ? 'bg-blue-50/50' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setExpanded(isOpen ? null : obs.id)}
+                        className="flex-1 min-w-0 text-left flex items-center gap-2"
+                      >
+                        {isOpen ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-slate-900 truncate">
+                            {obs.label || OBSTACLE_TYPE_LABELS[obs.type]}
+                          </div>
+                          <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                            {OBSTACLE_TYPE_LABELS[obs.type]} · {obs.widthMm}×{obs.depthMm} mm
+                            {(obs.type === 'abbasso' || obs.type === 'soppalco') && obs.elevationMm
+                              ? ` · H ${(obs.elevationMm / 1000).toFixed(2)} m`
+                              : ''}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteObstacle(obs.id)}
+                        className="p-1 text-slate-400 hover:text-red-600 rounded"
+                        title="Elimina vincolo"
+                        aria-label="Elimina vincolo"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {isOpen && (
+                      <div className="px-3 pb-3 pt-2 border-t border-slate-100 bg-slate-50/60 space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                              Tipologia
+                            </label>
+                            <select
+                              value={obs.type}
+                              onChange={(e) => {
+                                const nextType = e.target.value as ObstacleType;
+                                handleUpdateObstacle(obs.id, {
+                                  type: nextType,
+                                  elevationMm:
+                                    nextType === 'abbasso'
+                                      ? Math.max(1850, result.effectiveCeilingHeightMm - 300)
+                                      : nextType === 'soppalco'
+                                      ? Math.max(1900, Math.min(result.effectiveCeilingHeightMm - 100, 2300))
+                                      : obs.elevationMm,
+                                });
+                              }}
+                              className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+                            >
+                              {Object.entries(OBSTACLE_TYPE_LABELS).map(([val, lbl]) => (
+                                <option key={val} value={val}>
+                                  {lbl}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                              Etichetta
+                            </label>
+                            <input
+                              type="text"
+                              value={obs.label}
+                              onChange={(e) => handleUpdateObstacle(obs.id, { label: e.target.value })}
+                              className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+                            />
+                          </div>
+                        </div>
+
+                        {(() => {
+                          const isAbbasso = obs.type === 'abbasso';
+                          const bMinX = isAbbasso ? Math.round(geomInfo.bounds.minX) : 0;
+                          const bMaxX = isAbbasso ? Math.round(geomInfo.bounds.maxX) : room.lengthMm;
+                          const bMinY = isAbbasso ? Math.round(geomInfo.bounds.minY) : 0;
+                          const bMaxY = isAbbasso ? Math.round(geomInfo.bounds.maxY) : room.widthMm;
+                          const spanX = Math.max(100, bMaxX - bMinX);
+                          const spanY = Math.max(100, bMaxY - bMinY);
+                          return (
+                            <>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                                    Pos. X (mm)
+                                  </label>
+                                  {numInput(obs.xMm, bMinX, Math.max(bMinX, bMaxX - obs.widthMm), 10, (v) =>
+                                    handleUpdateObstacle(obs.id, { xMm: Math.round(v) })
+                                  )}
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                                    Pos. Y (mm)
+                                  </label>
+                                  {numInput(obs.yMm, bMinY, Math.max(bMinY, bMaxY - obs.depthMm), 10, (v) =>
+                                    handleUpdateObstacle(obs.id, { yMm: Math.round(v) })
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                                    {isRound ? 'Diametro (mm)' : 'Larghezza X (mm)'}
+                                  </label>
+                                  {numInput(
+                                    obs.widthMm,
+                                    40,
+                                    isRound ? maxSideRound : spanX,
+                                    10,
+                                    (v) => {
+                                      const nextW = Math.round(v);
+                                      if (isRound) {
+                                        handleUpdateObstacle(obs.id, {
+                                          widthMm: nextW,
+                                          depthMm: nextW,
+                                          xMm: Math.min(obs.xMm, Math.max(0, room.lengthMm - nextW)),
+                                          yMm: Math.min(obs.yMm, Math.max(0, room.widthMm - nextW)),
+                                        });
+                                      } else {
+                                        handleUpdateObstacle(obs.id, {
+                                          widthMm: nextW,
+                                          xMm: Math.max(bMinX, Math.min(obs.xMm, Math.max(bMinX, bMaxX - nextW))),
+                                        });
+                                      }
+                                    }
+                                  )}
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                                    Profondità Y (mm)
+                                  </label>
+                                  {numInput(
+                                    obs.depthMm,
+                                    40,
+                                    isRound ? maxSideRound : spanY,
+                                    10,
+                                    (v) => {
+                                      const nextD = Math.round(v);
+                                      if (isRound) {
+                                        handleUpdateObstacle(obs.id, {
+                                          widthMm: nextD,
+                                          depthMm: nextD,
+                                          xMm: Math.min(obs.xMm, Math.max(0, room.lengthMm - nextD)),
+                                          yMm: Math.min(obs.yMm, Math.max(0, room.widthMm - nextD)),
+                                        });
+                                      } else {
+                                        handleUpdateObstacle(obs.id, {
+                                          depthMm: nextD,
+                                          yMm: Math.max(bMinY, Math.min(obs.yMm, Math.max(bMinY, bMaxY - nextD))),
+                                        });
+                                      }
+                                    }
+                                  )}
+                                </div>
+                              </div>
+                            </>
+                          );
+                        })()}
+
+                      {(obs.type === 'colonna' || obs.type === 'scala' || obs.type === 'muro') && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                            {obs.type === 'colonna'
+                              ? 'Sezione Colonna'
+                              : obs.type === 'scala'
+                              ? 'Tipologia Scala'
+                              : 'Geometria Muro'}
+                          </label>
+                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded border border-slate-200">
+                            {(['rect', 'round'] as ObstacleShape[]).map((sh) => (
+                              <button
+                                key={sh}
+                                type="button"
+                                onClick={() => {
+                                  if (obs.type === 'muro') {
+                                    const nextW = sh === 'round' ? Math.min(room.lengthMm, Math.max(obs.widthMm, 1600)) : obs.widthMm;
+                                    const nextD = sh === 'round' ? Math.min(room.widthMm, Math.max(obs.depthMm, 700)) : obs.depthMm;
+                                    handleUpdateObstacle(obs.id, {
+                                      shape: sh,
+                                      widthMm: nextW,
+                                      depthMm: nextD,
+                                      xMm: Math.min(obs.xMm, Math.max(0, room.lengthMm - nextW)),
+                                      yMm: Math.min(obs.yMm, Math.max(0, room.widthMm - nextD)),
+                                      wallThicknessMm: obs.wallThicknessMm ?? 150,
+                                    });
+                                  } else {
+                                    handleUpdateObstacle(obs.id, {
+                                      shape: sh,
+                                      depthMm: sh === 'round' ? obs.widthMm : obs.depthMm,
+                                    });
+                                  }
+                                }}
+                                className={`py-1 text-xs font-medium rounded transition-colors ${
+                                  (obs.shape || 'rect') === sh
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {obs.type === 'colonna'
+                                  ? sh === 'rect'
+                                    ? 'Rettangolare'
+                                    : 'Circolare'
+                                  : obs.type === 'scala'
+                                  ? sh === 'rect'
+                                    ? 'Rettilinea'
+                                    : 'A Chiocciola'
+                                  : sh === 'rect'
+                                  ? 'Lineare'
+                                  : 'Arrotondato'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {obs.type === 'muro' && (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                                Rotazione (°)
+                              </label>
+                              {numInput(obs.rotationDeg || 0, -180, 180, 5, (v) =>
+                                handleUpdateObstacle(obs.id, { rotationDeg: Math.round(v) })
+                              )}
+                            </div>
+                            {obs.shape === 'round' && (
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                                  Spessore Muro (mm)
+                                </label>
+                                {numInput(obs.wallThicknessMm ?? 150, 50, 500, 10, (v) =>
+                                  handleUpdateObstacle(obs.id, { wallThicknessMm: Math.round(v) })
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {[0, 45, 90, 180, -90].map((deg) => (
+                              <button
+                                key={deg}
+                                type="button"
+                                onClick={() => handleUpdateObstacle(obs.id, { rotationDeg: deg })}
+                                className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
+                                  (obs.rotationDeg || 0) === deg
+                                    ? 'bg-blue-700 text-white border-blue-700'
+                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {deg}°
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {obs.type === 'soppalco' && (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                            Quota Calpestio Soppalco H (mm)
+                          </label>
+                          {numInput(
+                            obs.elevationMm ?? 2300,
+                            1800,
+                            Math.max(1900, result.effectiveRoomHeightMm - 600),
+                            50,
+                            (v) => handleUpdateObstacle(obs.id, { elevationMm: v })
+                          )}
+                        </div>
+                      )}
+
+                      {obs.type === 'abbasso' && (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                                Altezza Finita Ribasso (mm)
+                              </label>
+                              {numInput(
+                                obs.elevationMm ?? Math.max(1850, result.effectiveCeilingHeightMm - 300),
+                                1800,
+                                Math.max(1800, result.effectiveCeilingHeightMm - 60),
+                                50,
+                                (v) => handleUpdateObstacle(obs.id, { elevationMm: v })
+                              )}
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                                Tipologia Ribasso
+                              </label>
+                              <select
+                                value={obs.abbassoMode || 'controsoffitto'}
+                                onChange={(e) =>
+                                  handleUpdateObstacle(obs.id, {
+                                    abbassoMode: e.target.value as AbbassoMode,
+                                  })
+                                }
+                                className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+                              >
+                                <option value="controsoffitto">Controsoffitto 60×60</option>
+                                <option value="chiuso">Veletta / Cassonetto chiuso</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateObstacle(obs.id, {
+                                  xMm: Math.max(0, Math.round((room.lengthMm - obs.widthMm) / 2)),
+                                  yMm: Math.max(0, Math.round((room.widthMm - obs.depthMm) / 2)),
+                                })
+                              }
+                              className="px-2 py-0.5 text-[11px] font-medium bg-white text-slate-700 border border-slate-200 rounded hover:bg-slate-100"
+                            >
+                              Centra
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateObstacle(obs.id, { xMm: 0, yMm: 0 })}
+                              className="px-2 py-0.5 text-[11px] font-medium bg-white text-slate-700 border border-slate-200 rounded hover:bg-slate-100"
+                            >
+                              Nord-Ovest
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateObstacle(obs.id, {
+                                  xMm: 0,
+                                  yMm: Math.max(0, room.widthMm - obs.depthMm),
+                                })
+                              }
+                              className="px-2 py-0.5 text-[11px] font-medium bg-white text-slate-700 border border-slate-200 rounded hover:bg-slate-100"
+                            >
+                              Parete Sud
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateObstacle(obs.id, {
+                                  xMm: 0,
+                                  widthMm: room.lengthMm,
+                                })
+                              }
+                              className="px-2 py-0.5 text-[11px] font-medium bg-white text-slate-700 border border-slate-200 rounded hover:bg-slate-100"
+                            >
+                              Tutta Larghezza
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            </div>
+          </div>
+        )}
+
+        {(result.areaExcludedM2 > 0.01 || result.droppedAreaM2 > 0.01) && (
+          <div className="text-[11px] font-mono tabular-nums text-slate-600 flex flex-wrap gap-x-3 gap-y-1">
+            {result.areaExcludedM2 > 0.01 && (
+              <span>Esclusi da posa: -{result.areaExcludedM2.toFixed(2)} m²</span>
+            )}
+            {result.droppedAreaM2 > 0.01 && (
+              <span>Abbassi 60×60: {result.droppedAreaM2.toFixed(2)} m²</span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Infissi perimetrali (porte, finestre, saracinesche garage) */}
+      <div className="p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900">Porte, Finestre e Saracinesche</h3>
+          <span className="font-mono tabular-nums text-xs text-slate-500">
+            {openings.length} {openings.length === 1 ? 'infisso' : 'infissi'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          {(
+            [
+              { type: 'porta', label: 'Porta' },
+              { type: 'porta-doppia', label: 'Porta 2 Ante' },
+              { type: 'finestra', label: 'Finestra' },
+              { type: 'saracinesca', label: 'Saracinesca Garage' },
+            ] as Array<{ type: WallOpeningType; label: string }>
+          ).map((btn) => (
+            <button
+              key={btn.type}
+              type="button"
+              onClick={() => handleAddOpening(btn.type)}
+              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3 shrink-0 text-sky-700" />
+              <span>{btn.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {openings.length === 0 ? (
+          <div className="text-xs text-slate-500 py-0.5">
+            Nessun infisso inserito. Aggiungi porte, finestre o saracinesche garage e trascinali su qualsiasi parete in 2D.
+          </div>
+        ) : (
+          <div className="border border-slate-200 rounded divide-y divide-slate-200">
+            {openings.map((op) => {
+              const isOpen = expandedOpId === op.id;
+              const wallSpec = geomInfo.wallSpecs.find((w) => w.side === op.side) || geomInfo.wallSpecs[0];
+              const wallMaxSpan = wallSpec
+                ? Math.max(600, Math.round(Math.abs(wallSpec.bulgeMm) >= 10 ? wallSpec.arcLengthMm : wallSpec.chordMm))
+                : room.lengthMm;
+              const sideLabel =
+                op.side === 'top' ? 'Nord' : op.side === 'right' ? 'Est' : op.side === 'bottom' ? 'Sud' : 'Ovest';
+
+              return (
+                <div key={op.id} className="bg-white">
+                  <div className={`px-3 py-2 flex items-center justify-between gap-2 ${isOpen ? 'bg-sky-50/60' : ''}`}>
+                    <button
+                      type="button"
+                      onClick={() => setExpandedOp(isOpen ? null : op.id)}
+                      className="flex-1 min-w-0 text-left flex items-center gap-2"
+                    >
+                      {isOpen ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-slate-900 truncate">{op.label}</div>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                          Parete {sideLabel} · {op.widthMm}×{op.heightMm} mm
+                          {op.type === 'finestra' ? ` · dav. ${op.sillHeightMm} mm` : ''}
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteOpening(op.id)}
+                      className="p-1 text-slate-400 hover:text-red-600 rounded"
+                      title="Elimina apertura"
+                      aria-label="Elimina apertura"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {isOpen && (
+                    <div className="px-3 pb-3 pt-2 border-t border-slate-100 bg-slate-50/60 space-y-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Parete</label>
+                          <select
+                            value={op.side}
+                            onChange={(e) => {
+                              const nextSide = e.target.value as OuterWallSide;
+                              const nextSpec = geomInfo.wallSpecs.find((w) => w.side === nextSide);
+                              const nextSpan = nextSpec
+                                ? Math.max(600, Math.round(Math.abs(nextSpec.bulgeMm) >= 10 ? nextSpec.arcLengthMm : nextSpec.chordMm))
+                                : room.lengthMm;
+                              const nextW = Math.min(op.widthMm, nextSpan - 100);
+                              handleUpdateOpening(op.id, {
+                                side: nextSide,
+                                widthMm: Math.max(400, nextW),
+                                offsetMm: Math.min(op.offsetMm, Math.max(0, nextSpan - nextW)),
+                              });
+                            }}
+                            className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+                          >
+                            <option value="top">Nord (alto)</option>
+                            <option value="right">Est (destra)</option>
+                            <option value="bottom">Sud (basso)</option>
+                            <option value="left">Ovest (sinistra)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Etichetta</label>
+                          <input
+                            type="text"
+                            value={op.label}
+                            onChange={(e) => handleUpdateOpening(op.id, { label: e.target.value })}
+                            className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                            Distanza da spigolo (mm)
+                          </label>
+                          {numInput(op.offsetMm, 0, Math.max(0, wallMaxSpan - op.widthMm), 50, (v) =>
+                            handleUpdateOpening(op.id, { offsetMm: Math.round(v) })
+                          )}
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                            Larghezza L (mm)
+                          </label>
+                          {numInput(op.widthMm, 400, Math.max(500, wallMaxSpan - 100), 50, (v) => {
+                            const nextW = Math.round(v);
+                            handleUpdateOpening(op.id, {
+                              widthMm: nextW,
+                              offsetMm: Math.min(op.offsetMm, Math.max(0, wallMaxSpan - nextW)),
+                            });
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                            Altezza H (mm)
+                          </label>
+                          {numInput(
+                            op.heightMm,
+                            500,
+                            op.type === 'saracinesca'
+                              ? Math.max(1200, result.effectiveRoomHeightMm - 50)
+                              : Math.max(600, result.effectiveRoomHeightMm - 100),
+                            50,
+                            (v) => handleUpdateOpening(op.id, { heightMm: Math.round(v) })
+                          )}
+                        </div>
+                        {op.type === 'finestra' ? (
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                              Davanzale (mm)
+                            </label>
+                            {numInput(op.sillHeightMm, 0, 1800, 50, (v) =>
+                              handleUpdateOpening(op.id, { sillHeightMm: Math.round(v) })
+                            )}
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                              {op.type === 'saracinesca' ? 'Cassonetto / Guide' : 'Apertura anta'}
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateOpening(op.id, { swingInward: op.swingInward === false })
+                              }
+                              className="w-full px-2 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-slate-100 text-slate-700"
+                            >
+                              {op.type === 'saracinesca'
+                                ? op.swingInward === false
+                                  ? 'Esterno parete'
+                                  : 'Interno garage'
+                                : op.swingInward === false
+                                ? 'Verso esterno'
+                                : 'Verso interno'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Automatic Framing & Orientation */}
+      <div className="p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900">Orditura Automatica</h3>
+          <button
+            type="button"
+            onClick={onApplyAutoFraming}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 transition-colors whitespace-nowrap"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>Calcola Orditura</span>
+          </button>
+        </div>
+
+        <label className="flex items-center justify-between gap-3 cursor-pointer">
+          <span className="text-xs text-slate-700">
+            Inserimento automatico orditure e pendini da altezze
+          </span>
+          <input
+            type="checkbox"
+            checked={room.autoFraming}
+            onChange={(e) => {
+              if (e.target.checked) {
+                onApplyAutoFraming();
+              } else {
+                onChange({ autoFraming: false });
+              }
+            }}
+            className="w-4 h-4 accent-blue-700 rounded border-slate-300"
+          />
+        </label>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Orditura Primaria</label>
+            <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded border border-slate-200">
+              {([0, 90] as GridOrientation[]).map((ori) => (
+                <button
+                  key={ori}
+                  type="button"
+                  onClick={() => onChange({ orientation: ori, autoFraming: false })}
+                  className={`py-1 text-xs font-medium rounded transition-colors ${
+                    room.orientation === ori
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {ori === 0 ? 'Orizz. (0°)' : 'Vert. (90°)'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Centratura Griglia</label>
+            <select
+              value={room.alignment}
+              onChange={(e) =>
+                onChange({ alignment: e.target.value as GridAlignment, autoFraming: false })
+              }
+              className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+            >
+              <option value="centered">Centrata simmetrica</option>
+              <option value="centered-offset">Centrata +300 mm</option>
+              <option value="corner">Partenza da spigolo</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Pannelli, Profili & Sospensioni */}
+      <div className="p-4 space-y-3">
+        <h3 className="text-sm font-semibold text-slate-900">Pannelli, Profili e Sospensioni</h3>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Tipologia Pannello 60×60</label>
+          <select
+            value={room.panelTypeId}
+            onChange={(e) => onChange({ panelTypeId: e.target.value })}
+            className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+          >
+            {PANEL_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.weightKgM2.toFixed(1)} kg/m²)
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {room.panelTypeId === 'custom' && (
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Peso Proprio Pannello (kg/m²)</label>
+            {numInput(room.customPanelWeightKgM2, 0.5, 35, 0.5, (v) =>
+              onChange({ customPanelWeightKgM2: v })
+            )}
+          </div>
+        )}
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">
+            Sistema Orditura Akifix (barre 3600 mm)
+          </label>
+          <select
+            value={room.profileSystemId}
+            onChange={(e) => onChange({ profileSystemId: e.target.value as ProfileSystemId })}
+            className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+          >
+            {Object.values(PROFILE_PRESETS).map((pr) => (
+              <option key={pr.id} value={pr.id}>
+                {pr.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Passo Pendini (mm)</label>
+            <select
+              value={room.hangerSpacingMm}
+              onChange={(e) =>
+                onChange({ hangerSpacingMm: Number(e.target.value), autoFraming: false })
+              }
+              className="w-full px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+            >
+              <option value={600}>600 mm</option>
+              <option value={900}>900 mm</option>
+              <option value={1000}>1000 mm</option>
+              <option value={1200}>1200 mm</option>
+              <option value={1500}>1500 mm</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Margine Sicurezza</label>
+            <select
+              value={room.safetyFactor}
+              onChange={(e) => onChange({ safetyFactor: Number(e.target.value) })}
+              className="w-full px-2.5 py-1.5 text-sm font-mono bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+            >
+              <option value={1.3}>Standard (×1,3)</option>
+              <option value={1.5}>Consigliato (×1,5)</option>
+              <option value={2.0}>Prudenziale (×2,0)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Tipo Pendino</label>
+            <select
+              value={room.hangerTypeId}
+              onChange={(e) =>
+                onChange({ hangerTypeId: e.target.value as RoomConfig['hangerTypeId'], autoFraming: false })
+              }
+              className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+            >
+              {HANGER_PRESETS.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Fissaggio a Solaio</label>
+            <select
+              value={room.anchorTypeId}
+              onChange={(e) => onChange({ anchorTypeId: e.target.value as RoomConfig['anchorTypeId'] })}
+              className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+            >
+              {ANCHOR_PRESETS.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Carichi Extra e Sfrido */}
+      <div className="p-4 space-y-3">
+        <div className="grid grid-cols-3 gap-2">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Isolante (kg/m²)</label>
+            {numInput(room.additionalLoadKgM2, 0, 25, 0.5, (v) =>
+              onChange({ additionalLoadKgM2: v })
+            )}
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Ala Angolare</label>
+            <select
+              value={room.wallAngleWidthMm}
+              onChange={(e) => onChange({ wallAngleWidthMm: Number(e.target.value) })}
+              className="w-full px-2 py-1.5 text-sm font-mono bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+            >
+              <option value={24}>24 mm</option>
+              <option value={30}>30 mm</option>
+              <option value={40}>40 mm</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Sfrido (%)</label>
+            {numInput(room.wastePercent, 0, 25, 1, (v) => onChange({ wastePercent: v }))}
+          </div>
+        </div>
+
+        <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer">
+          <span className="text-xs font-medium text-slate-700">
+            Rinforzi laterali anti-oscillazione (45°)
+          </span>
+          <input
+            type="checkbox"
+            checked={room.stabilityBracingEnabled}
+            onChange={(e) =>
+              onChange({ stabilityBracingEnabled: e.target.checked, autoFraming: false })
+            }
+            className="w-4 h-4 accent-blue-700 rounded border-slate-300"
+          />
+        </label>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,1537 @@
+import {
+  ANCHOR_PRESETS,
+  DEFAULT_BASE_PRICES,
+  FIXTURE_CATALOG,
+  HANGER_PRESETS,
+  PANEL_PRESETS,
+  PROFILE_PRESETS,
+} from './catalog';
+import { buildComputoFromStructuralMetrics } from './computoMetrico';
+import {
+  clipIntervalsAgainstCurvedObstacles,
+  estimateCurvedObstaclePerimeterMm,
+  getObstacleWorldAabb,
+  isCurvedOrRotatedObstacle,
+  isPointInsideObstacle,
+} from './obstacleGeometry';
+import {
+  buildRoomGeometry,
+  clipAxisLineAgainstPolygon,
+  computePolygonAreaMm2,
+  computePolygonPerimeterMm,
+  intersectIntervalLists,
+  isPointInPolygon,
+  RoomGeometryInfo,
+} from './roomGeometry';
+import {
+  BomItem,
+  CheckStatus,
+  CutCorner,
+  DropCeilingZone,
+  FixturePlacement,
+  GridAlignment,
+  GridOrientation,
+  GridSegment,
+  GridTileCell,
+  HangerPoint,
+  Point2D,
+  RoomConfig,
+  RoomObstacle,
+  StructuralResult,
+  VerificationCheck,
+} from '../types/ceiling';
+
+const MODULE_MM = 600;
+const STEEL_E_MPA = 210000;
+const GRAVITY = 9.81;
+
+interface RectBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function getRoomRectsAndGeom(room: RoomConfig): {
+  geom: RoomGeometryInfo;
+  polygon: Point2D[];
+  rects: RectBox[];
+} {
+  const Lx = Math.max(600, room.lengthMm);
+  const Ly = Math.max(600, room.widthMm);
+  const geom = buildRoomGeometry(room, 28);
+  const { minX, maxX, minY, maxY } = geom.bounds;
+
+  if (room.shape === 'rect') {
+    return {
+      geom,
+      polygon: geom.polygon,
+      rects: [
+        geom.hasCurvedWall
+          ? { x1: minX, y1: minY, x2: maxX, y2: maxY }
+          : { x1: 0, y1: 0, x2: Lx, y2: Ly },
+      ],
+    };
+  }
+
+  const cx = Math.min(Math.max(300, room.cutLengthMm), Lx - 600);
+  const cy = Math.min(Math.max(300, room.cutWidthMm), Ly - 600);
+  const corner: CutCorner = room.cutCorner || 'top-right';
+
+  if (!geom.hasCurvedWall) {
+    let rects: RectBox[] = [];
+    switch (corner) {
+      case 'top-right':
+        rects = [
+          { x1: 0, y1: 0, x2: Lx - cx, y2: cy },
+          { x1: 0, y1: cy, x2: Lx, y2: Ly },
+        ];
+        break;
+      case 'top-left':
+        rects = [
+          { x1: cx, y1: 0, x2: Lx, y2: cy },
+          { x1: 0, y1: cy, x2: Lx, y2: Ly },
+        ];
+        break;
+      case 'bottom-right':
+        rects = [
+          { x1: 0, y1: 0, x2: Lx, y2: Ly - cy },
+          { x1: 0, y1: Ly - cy, x2: Lx - cx, y2: Ly },
+        ];
+        break;
+      case 'bottom-left':
+      default:
+        rects = [
+          { x1: 0, y1: 0, x2: Lx, y2: Ly - cy },
+          { x1: cx, y1: Ly - cy, x2: Lx, y2: Ly },
+        ];
+        break;
+    }
+    return {
+      geom,
+      polygon: geom.polygon,
+      rects,
+    };
+  }
+
+  let cutBox: RectBox;
+  switch (corner) {
+    case 'top-right':
+      cutBox = { x1: Lx - cx, y1: minY, x2: maxX, y2: cy };
+      break;
+    case 'top-left':
+      cutBox = { x1: minX, y1: minY, x2: cx, y2: cy };
+      break;
+    case 'bottom-right':
+      cutBox = { x1: Lx - cx, y1: Ly - cy, x2: maxX, y2: maxY };
+      break;
+    case 'bottom-left':
+    default:
+      cutBox = { x1: minX, y1: Ly - cy, x2: cx, y2: maxY };
+      break;
+  }
+
+  return {
+    geom,
+    polygon: geom.polygon,
+    rects: subtractRectFromBox({ x1: minX, y1: minY, x2: maxX, y2: maxY }, cutBox),
+  };
+}
+
+function intersectRect(a: RectBox, b: RectBox): RectBox | null {
+  const x1 = Math.max(a.x1, b.x1);
+  const y1 = Math.max(a.y1, b.y1);
+  const x2 = Math.min(a.x2, b.x2);
+  const y2 = Math.min(a.y2, b.y2);
+  if (x2 - x1 <= 0.5 || y2 - y1 <= 0.5) return null;
+  return { x1, y1, x2, y2 };
+}
+
+function subtractRectFromBox(box: RectBox, cut: RectBox): RectBox[] {
+  const inter = intersectRect(box, cut);
+  if (!inter) return [box];
+  const out: RectBox[] = [];
+  if (inter.x1 > box.x1 + 0.5) out.push({ x1: box.x1, y1: box.y1, x2: inter.x1, y2: box.y2 });
+  if (inter.x2 < box.x2 - 0.5) out.push({ x1: inter.x2, y1: box.y1, x2: box.x2, y2: box.y2 });
+  if (inter.y1 > box.y1 + 0.5) out.push({ x1: inter.x1, y1: box.y1, x2: inter.x2, y2: inter.y1 });
+  if (inter.y2 < box.y2 - 0.5) out.push({ x1: inter.x1, y1: inter.y2, x2: inter.x2, y2: box.y2 });
+  return out;
+}
+
+function subtractBoxes(baseBoxes: RectBox[], cuts: RectBox[]): RectBox[] {
+  let current = [...baseBoxes];
+  for (const cut of cuts) {
+    current = current.flatMap((b) => subtractRectFromBox(b, cut));
+    if (current.length === 0) break;
+  }
+  return current;
+}
+
+function intersectBoxLists(aList: RectBox[], bList: RectBox[]): RectBox[] {
+  const out: RectBox[] = [];
+  for (const a of aList) {
+    for (const b of bList) {
+      const inter = intersectRect(a, b);
+      if (inter) out.push(inter);
+    }
+  }
+  return out;
+}
+
+function clampObstacleBox(
+  obs: RoomObstacle,
+  Lx: number,
+  Ly: number,
+  bounds?: { minX: number; maxX: number; minY: number; maxY: number }
+): RectBox | null {
+  const bMinX = bounds ? bounds.minX : 0;
+  const bMaxX = bounds ? bounds.maxX : Lx;
+  const bMinY = bounds ? bounds.minY : 0;
+  const bMaxY = bounds ? bounds.maxY : Ly;
+  const x1 = Math.max(bMinX, Math.min(bMaxX, obs.xMm));
+  const y1 = Math.max(bMinY, Math.min(bMaxY, obs.yMm));
+  const x2 = Math.min(bMaxX, x1 + Math.max(40, obs.widthMm));
+  const y2 = Math.min(bMaxY, y1 + Math.max(40, obs.depthMm));
+  if (x2 - x1 < 10 || y2 - y1 < 10) return null;
+  return { x1, y1, x2, y2 };
+}
+
+interface RawEdgeSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  lengthMm: number;
+  outNx: number;
+  outNy: number;
+}
+
+function measureBoxesRegion(boxes: RectBox[]): {
+  areaMm2: number;
+  perimeterMm: number;
+  edges: RawEdgeSegment[];
+} {
+  if (boxes.length === 0) return { areaMm2: 0, perimeterMm: 0, edges: [] };
+
+  const xSet = new Set<number>();
+  const ySet = new Set<number>();
+  for (const b of boxes) {
+    xSet.add(Math.round(b.x1));
+    xSet.add(Math.round(b.x2));
+    ySet.add(Math.round(b.y1));
+    ySet.add(Math.round(b.y2));
+  }
+  const xs = Array.from(xSet).sort((a, b) => a - b);
+  const ys = Array.from(ySet).sort((a, b) => a - b);
+  if (xs.length < 2 || ys.length < 2) return { areaMm2: 0, perimeterMm: 0, edges: [] };
+
+  const nx = xs.length - 1;
+  const ny = ys.length - 1;
+  const filled: boolean[][] = Array.from({ length: nx }, () => Array(ny).fill(false));
+
+  let areaMm2 = 0;
+  for (let i = 0; i < nx; i++) {
+    const mx = (xs[i] + xs[i + 1]) / 2;
+    const w = xs[i + 1] - xs[i];
+    if (w <= 0.5) continue;
+    for (let j = 0; j < ny; j++) {
+      const my = (ys[j] + ys[j + 1]) / 2;
+      const h = ys[j + 1] - ys[j];
+      if (h <= 0.5) continue;
+      if (boxes.some((b) => mx >= b.x1 && mx <= b.x2 && my >= b.y1 && my <= b.y2)) {
+        filled[i][j] = true;
+        areaMm2 += w * h;
+      }
+    }
+  }
+
+  let perimeterMm = 0;
+  const edges: RawEdgeSegment[] = [];
+
+  for (let i = 0; i < nx; i++) {
+    const xA = xs[i];
+    const xB = xs[i + 1];
+    const w = xB - xA;
+    if (w <= 0.5) continue;
+    for (let j = 0; j < ny; j++) {
+      if (!filled[i][j]) continue;
+      const yA = ys[j];
+      const yB = ys[j + 1];
+      const h = yB - yA;
+      if (h <= 0.5) continue;
+
+      if (j === 0 || !filled[i][j - 1]) {
+        perimeterMm += w;
+        edges.push({ x1: xA, y1: yA, x2: xB, y2: yA, lengthMm: w, outNx: 0, outNy: -1 });
+      }
+      if (j === ny - 1 || !filled[i][j + 1]) {
+        perimeterMm += w;
+        edges.push({ x1: xA, y1: yB, x2: xB, y2: yB, lengthMm: w, outNx: 0, outNy: 1 });
+      }
+      if (i === 0 || !filled[i - 1][j]) {
+        perimeterMm += h;
+        edges.push({ x1: xA, y1: yA, x2: xA, y2: yB, lengthMm: h, outNx: -1, outNy: 0 });
+      }
+      if (i === nx - 1 || !filled[i + 1][j]) {
+        perimeterMm += h;
+        edges.push({ x1: xB, y1: yA, x2: xB, y2: yB, lengthMm: h, outNx: 1, outNy: 0 });
+      }
+    }
+  }
+
+  return { areaMm2, perimeterMm, edges };
+}
+
+function mergeIntervals(intervals: Array<[number, number]>): Array<[number, number]> {
+  if (intervals.length === 0) return [];
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  const out: Array<[number, number]> = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = out[out.length - 1];
+    const curr = sorted[i];
+    if (curr[0] <= prev[1] + 2) {
+      prev[1] = Math.max(prev[1], curr[1]);
+    } else {
+      out.push(curr);
+    }
+  }
+  return out;
+}
+
+function clipHorizontalLine(
+  y: number,
+  xStart: number,
+  xEnd: number,
+  rects: RectBox[],
+  curvedObs: RoomObstacle[] = [],
+  Lx = 0,
+  Ly = 0,
+  roomPolygon?: Point2D[]
+): Array<[number, number]> {
+  const intervals: Array<[number, number]> = [];
+  for (const r of rects) {
+    if (y > r.y1 + 1 && y < r.y2 - 1) {
+      const a = Math.max(xStart, r.x1);
+      const b = Math.min(xEnd, r.x2);
+      if (b - a > 1) intervals.push([a, b]);
+    }
+  }
+  let current = mergeIntervals(intervals);
+  if (roomPolygon && current.length > 0) {
+    const polyIntervals = clipAxisLineAgainstPolygon(roomPolygon, true, y);
+    current = intersectIntervalLists(current, polyIntervals);
+  }
+  if (curvedObs.length === 0 || current.length === 0) return current;
+  return clipIntervalsAgainstCurvedObstacles(current, true, y, curvedObs, Lx, Ly);
+}
+
+function clipVerticalLine(
+  x: number,
+  yStart: number,
+  yEnd: number,
+  rects: RectBox[],
+  curvedObs: RoomObstacle[] = [],
+  Lx = 0,
+  Ly = 0,
+  roomPolygon?: Point2D[]
+): Array<[number, number]> {
+  const intervals: Array<[number, number]> = [];
+  for (const r of rects) {
+    if (x > r.x1 + 1 && x < r.x2 - 1) {
+      const a = Math.max(yStart, r.y1);
+      const b = Math.min(yEnd, r.y2);
+      if (b - a > 1) intervals.push([a, b]);
+    }
+  }
+  let current = mergeIntervals(intervals);
+  if (roomPolygon && current.length > 0) {
+    const polyIntervals = clipAxisLineAgainstPolygon(roomPolygon, false, x);
+    current = intersectIntervalLists(current, polyIntervals);
+  }
+  if (curvedObs.length === 0 || current.length === 0) return current;
+  return clipIntervalsAgainstCurvedObstacles(current, false, x, curvedObs, Lx, Ly);
+}
+
+function isPointInsideRects(x: number, y: number, rects: RectBox[], margin = 5): boolean {
+  return rects.some((r) => x >= r.x1 + margin && x <= r.x2 - margin && y >= r.y1 + margin && y <= r.y2 - margin);
+}
+
+function measureCurvedObstaclesInBoxes(
+  curvedObs: RoomObstacle[],
+  activeBoxes: RectBox[],
+  Lx: number,
+  Ly: number,
+  roomPolygon?: Point2D[]
+): { areaMm2: number; perimeterMm: number } {
+  if (curvedObs.length === 0 || activeBoxes.length === 0) {
+    return { areaMm2: 0, perimeterMm: 0 };
+  }
+
+  let areaMm2 = 0;
+  let perimeterMm = 0;
+
+  const aabbs = curvedObs.map((o) => getObstacleWorldAabb(o, Lx, Ly));
+  const minX = Math.max(0, Math.min(...aabbs.map((b) => b.x1)));
+  const maxX = Math.min(Lx, Math.max(...aabbs.map((b) => b.x2)));
+  const minY = Math.max(0, Math.min(...aabbs.map((b) => b.y1)));
+  const maxY = Math.min(Ly, Math.max(...aabbs.map((b) => b.y2)));
+
+  const step = 20;
+  const cols = Math.max(1, Math.ceil((maxX - minX) / step));
+  const rows = Math.max(1, Math.ceil((maxY - minY) / step));
+  const dx = (maxX - minX) / cols;
+  const dy = (maxY - minY) / rows;
+  const cellArea = dx * dy;
+
+  if (cellArea > 0.1) {
+    for (let i = 0; i < cols; i++) {
+      const px = minX + (i + 0.5) * dx;
+      for (let j = 0; j < rows; j++) {
+        const py = minY + (j + 0.5) * dy;
+        if (!isPointInsideRects(px, py, activeBoxes, 0)) continue;
+        if (roomPolygon && !isPointInPolygon(px, py, roomPolygon)) continue;
+        if (curvedObs.some((obs) => isPointInsideObstacle(obs, px, py, Lx, Ly))) {
+          areaMm2 += cellArea;
+        }
+      }
+    }
+  }
+
+  for (const obs of curvedObs) {
+    const aabb = getObstacleWorldAabb(obs, Lx, Ly);
+    const hasOverlap = activeBoxes.some((b) => intersectRect(b, aabb) !== null);
+    if (hasOverlap) {
+      perimeterMm += estimateCurvedObstaclePerimeterMm(obs, Lx, Ly);
+    }
+  }
+
+  return { areaMm2, perimeterMm };
+}
+
+function measureBlockedBoxesInsidePolygon(
+  blockingBoxes: RectBox[],
+  roomPolygon: Point2D[]
+): { blockedAreaMm2: number; perimeterDeltaMm: number } {
+  if (blockingBoxes.length === 0) return { blockedAreaMm2: 0, perimeterDeltaMm: 0 };
+
+  const minX = Math.min(...blockingBoxes.map((b) => b.x1));
+  const maxX = Math.max(...blockingBoxes.map((b) => b.x2));
+  const minY = Math.min(...blockingBoxes.map((b) => b.y1));
+  const maxY = Math.max(...blockingBoxes.map((b) => b.y2));
+
+  let blockedAreaMm2 = 0;
+  const step = 20;
+  const cols = Math.max(1, Math.ceil((maxX - minX) / step));
+  const rows = Math.max(1, Math.ceil((maxY - minY) / step));
+  const dx = (maxX - minX) / cols;
+  const dy = (maxY - minY) / rows;
+  const cellArea = dx * dy;
+
+  if (cellArea > 0.1) {
+    for (let i = 0; i < cols; i++) {
+      const px = minX + (i + 0.5) * dx;
+      for (let j = 0; j < rows; j++) {
+        const py = minY + (j + 0.5) * dy;
+        if (isPointInsideRects(px, py, blockingBoxes, 0) && isPointInPolygon(px, py, roomPolygon)) {
+          blockedAreaMm2 += cellArea;
+        }
+      }
+    }
+  }
+
+  const boxMetrics = measureBoxesRegion(blockingBoxes);
+  let perimeterDeltaMm = 0;
+  for (const edge of boxMetrics.edges) {
+    const mx = (edge.x1 + edge.x2) / 2;
+    const my = (edge.y1 + edge.y2) / 2;
+    const outX = mx + edge.outNx * 6;
+    const outY = my + edge.outNy * 6;
+    if (isPointInPolygon(outX, outY, roomPolygon)) {
+      perimeterDeltaMm += edge.lengthMm;
+    } else if (isPointInPolygon(mx - edge.outNx * 6, my - edge.outNy * 6, roomPolygon)) {
+      // Edge sits flush along an outer room wall: cancels the occluded outer wall-angle span
+      perimeterDeltaMm -= edge.lengthMm;
+    }
+  }
+
+  return { blockedAreaMm2, perimeterDeltaMm };
+}
+
+function getCellPolygonVisibilityRatio(
+  clipRects: Array<{ x: number; y: number; w: number; h: number }>,
+  roomPolygon: Point2D[]
+): number {
+  if (clipRects.length === 0) return 0;
+  let totalArea = 0;
+  let insideWeighted = 0;
+  const n = 6;
+
+  for (const cr of clipRects) {
+    const area = cr.w * cr.h;
+    if (area <= 0) continue;
+    totalArea += area;
+
+    const c1 = isPointInPolygon(cr.x + 2, cr.y + 2, roomPolygon);
+    const c2 = isPointInPolygon(cr.x + cr.w - 2, cr.y + 2, roomPolygon);
+    const c3 = isPointInPolygon(cr.x + cr.w - 2, cr.y + cr.h - 2, roomPolygon);
+    const c4 = isPointInPolygon(cr.x + 2, cr.y + cr.h - 2, roomPolygon);
+    const mid = isPointInPolygon(cr.x + cr.w / 2, cr.y + cr.h / 2, roomPolygon);
+
+    const hasVertexInside = roomPolygon.some(
+      (p) => p.x >= cr.x - 2 && p.x <= cr.x + cr.w + 2 && p.y >= cr.y - 2 && p.y <= cr.y + cr.h + 2
+    );
+
+    if (c1 && c2 && c3 && c4 && mid && !hasVertexInside) {
+      insideWeighted += area;
+      continue;
+    }
+
+    let inPts = 0;
+    for (let ix = 0; ix < n; ix++) {
+      const px = cr.x + ((ix + 0.5) / n) * cr.w;
+      for (let iy = 0; iy < n; iy++) {
+        const py = cr.y + ((iy + 0.5) / n) * cr.h;
+        if (isPointInPolygon(px, py, roomPolygon)) {
+          inPts++;
+        }
+      }
+    }
+    insideWeighted += area * (inPts / (n * n));
+  }
+
+  return totalArea > 0 ? insideWeighted / totalArea : 0;
+}
+
+function getCellCurveVisibilityRatio(
+  clipRects: Array<{ x: number; y: number; w: number; h: number }>,
+  curvedObs: RoomObstacle[],
+  Lx: number,
+  Ly: number
+): number {
+  if (curvedObs.length === 0 || clipRects.length === 0) return 1;
+  let totalArea = 0;
+  let freeWeighted = 0;
+  const n = 6;
+  for (const cr of clipRects) {
+    const area = cr.w * cr.h;
+    if (area <= 0) continue;
+    totalArea += area;
+    let freePts = 0;
+    for (let ix = 0; ix < n; ix++) {
+      const px = cr.x + ((ix + 0.5) / n) * cr.w;
+      for (let iy = 0; iy < n; iy++) {
+        const py = cr.y + ((iy + 0.5) / n) * cr.h;
+        if (!curvedObs.some((obs) => isPointInsideObstacle(obs, px, py, Lx, Ly))) {
+          freePts++;
+        }
+      }
+    }
+    freeWeighted += area * (freePts / (n * n));
+  }
+  return totalArea > 0 ? freeWeighted / totalArea : 1;
+}
+
+function getGridOrigin(totalSpan: number, alignment: GridAlignment): number {
+  if (alignment === 'corner') return 0;
+  const nFull = Math.floor(totalSpan / MODULE_MM);
+  const rem = totalSpan - nFull * MODULE_MM;
+  if (alignment === 'centered') {
+    const start = rem / 2;
+    return start > 0 ? start - MODULE_MM : 0;
+  }
+  const base = rem / 2 + MODULE_MM / 2;
+  return base > 0 ? base - Math.ceil(base / MODULE_MM) * MODULE_MM : 0;
+}
+
+function computeStatus(ratio: number): CheckStatus {
+  if (ratio <= 0.85) return 'ok';
+  if (ratio <= 1.0) return 'warning';
+  return 'fail';
+}
+
+function evaluateAlignmentScore(
+  room: RoomConfig,
+  activeRects: RectBox[],
+  curvedBlockingObs: RoomObstacle[],
+  roomPolygon: Point2D[] | undefined,
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  alignment: GridAlignment
+): number {
+  const Lx = Math.max(600, room.lengthMm);
+  const Ly = Math.max(600, room.widthMm);
+  const originX = getGridOrigin(Lx, alignment);
+  const originY = getGridOrigin(Ly, alignment);
+  const colStart = Math.floor((bounds.minX - originX) / MODULE_MM);
+  const colEnd = Math.ceil((bounds.maxX - originX) / MODULE_MM);
+  const rowStart = Math.floor((bounds.minY - originY) / MODULE_MM);
+  const rowEnd = Math.ceil((bounds.maxY - originY) / MODULE_MM);
+  const curvedAabbs = curvedBlockingObs.map((o) => getObstacleWorldAabb(o, Lx, Ly));
+
+  let minDim = MODULE_MM;
+  let fullCount = 0;
+
+  for (let row = rowStart; row < rowEnd; row++) {
+    for (let col = colStart; col < colEnd; col++) {
+      const x = originX + col * MODULE_MM;
+      const y = originY + row * MODULE_MM;
+      const cellBox: RectBox = { x1: x, y1: y, x2: x + MODULE_MM, y2: y + MODULE_MM };
+      const clipRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+      let clippedArea = 0;
+      let cellMinDim = MODULE_MM;
+      for (const r of activeRects) {
+        const inter = intersectRect(cellBox, r);
+        if (inter) {
+          const w = inter.x2 - inter.x1;
+          const h = inter.y2 - inter.y1;
+          clippedArea += w * h;
+          clipRects.push({ x: inter.x1, y: inter.y1, w, h });
+          cellMinDim = Math.min(cellMinDim, w, h);
+        }
+      }
+      let ratio = clippedArea / (MODULE_MM * MODULE_MM);
+      if (ratio < 0.005) continue;
+
+      if (roomPolygon) {
+        const polyVis = getCellPolygonVisibilityRatio(clipRects, roomPolygon);
+        ratio *= polyVis;
+        if (ratio < 0.015) continue;
+        if (polyVis < 0.985) {
+          cellMinDim = Math.min(cellMinDim, Math.max(40, polyVis * MODULE_MM));
+        }
+      }
+
+      if (
+        curvedBlockingObs.length > 0 &&
+        curvedAabbs.some((ab) => intersectRect(cellBox, ab) !== null)
+      ) {
+        const curveVis = getCellCurveVisibilityRatio(clipRects, curvedBlockingObs, Lx, Ly);
+        ratio *= curveVis;
+        if (ratio < 0.015) continue;
+        if (curveVis < 0.985) {
+          cellMinDim = Math.min(cellMinDim, Math.max(40, curveVis * MODULE_MM));
+        }
+      }
+
+      if (ratio > 0.992) {
+        fullCount++;
+      } else if (cellMinDim < minDim) {
+        minDim = cellMinDim;
+      }
+    }
+  }
+  return minDim * 10 + fullCount;
+}
+
+function getBlockingAndDropObstacles(
+  room: RoomConfig,
+  effectiveCeilingHeightMm: number,
+  bounds?: { minX: number; maxX: number; minY: number; maxY: number }
+): {
+  blockingBoxes: RectBox[];
+  curvedBlockingObs: RoomObstacle[];
+  dropSpecs: Array<{ obs: RoomObstacle; box: RectBox; dropCeilH: number }>;
+} {
+  const Lx = Math.max(600, room.lengthMm);
+  const Ly = Math.max(600, room.widthMm);
+  const blockingBoxes: RectBox[] = [];
+  const curvedBlockingObs: RoomObstacle[] = [];
+  const dropSpecs: Array<{ obs: RoomObstacle; box: RectBox; dropCeilH: number }> = [];
+
+  for (const obs of room.obstacles || []) {
+    const box = clampObstacleBox(obs, Lx, Ly, obs.type === 'abbasso' ? bounds : undefined);
+    if (!box) continue;
+
+    if (obs.type === 'abbasso') {
+      const dropH = Math.min(
+        effectiveCeilingHeightMm - 60,
+        Math.max(1800, obs.elevationMm ?? effectiveCeilingHeightMm - 300)
+      );
+      if (obs.abbassoMode === 'chiuso') {
+        blockingBoxes.push(box);
+      } else {
+        dropSpecs.push({ obs, box, dropCeilH: dropH });
+      }
+    } else if (isCurvedOrRotatedObstacle(obs)) {
+      curvedBlockingObs.push(obs);
+    } else {
+      // colonna rett., scala dritta, muro dritto, rientranza, soppalco interrompono il controsoffitto principale
+      blockingBoxes.push(box);
+    }
+  }
+
+  return { blockingBoxes, curvedBlockingObs, dropSpecs };
+}
+
+/**
+ * Calcola automaticamente l'orditura ottimale in base alle dimensioni della stanza,
+ * agli obblighi presenti (colonne, scale dritte/a chiocciola, muri dritti/arrotondati, rientranze, soppalchi, abbassi)
+ * e alle altezze stanza / controsoffitto.
+ */
+export function computeAutoFramingPatch(room: RoomConfig): Partial<RoomConfig> {
+  const effectiveRoomH = Math.max(2000, room.roomHeightMm || 3200);
+  const effectiveCeilingH = Math.min(effectiveRoomH - 80, Math.max(1800, room.ceilingHeightMm || 2700));
+  const plenum = Math.max(80, effectiveRoomH - effectiveCeilingH);
+
+  const { geom, rects: baseRects } = getRoomRectsAndGeom(room);
+  const { blockingBoxes, curvedBlockingObs, dropSpecs } = getBlockingAndDropObstacles(
+    room,
+    effectiveCeilingH,
+    geom.bounds
+  );
+  const activeRects = subtractBoxes(baseRects, blockingBoxes);
+  const evalRects = activeRects.length > 0 ? activeRects : baseRects;
+
+  const maxDropPlenum = dropSpecs.reduce(
+    (maxP, d) => Math.max(maxP, effectiveRoomH - d.dropCeilH),
+    plenum
+  );
+
+  // 1. Optimal orientation: run main runners parallel to the longer effective span (including curved walls)
+  const spanX = geom.bounds.maxX - geom.bounds.minX;
+  const spanY = geom.bounds.maxY - geom.bounds.minY;
+  const orientation: GridOrientation = spanX >= spanY ? 0 : 90;
+
+  // 2. Optimal grid alignment avoiding narrow perimeter slivers (< 150 mm), accounting for curved walls & curved obstacles
+  const polyForEval = geom.hasCurvedWall ? geom.polygon : undefined;
+  const scoreCentered = evaluateAlignmentScore(room, evalRects, curvedBlockingObs, polyForEval, geom.bounds, 'centered');
+  const scoreOffset = evaluateAlignmentScore(room, evalRects, curvedBlockingObs, polyForEval, geom.bounds, 'centered-offset');
+  const alignment: GridAlignment = scoreOffset > scoreCentered ? 'centered-offset' : 'centered';
+
+  // 3. Hanger type & spacing based on plenum height (including deep drops) and panel load
+  const panelPreset = PANEL_PRESETS.find((p) => p.id === room.panelTypeId) || PANEL_PRESETS[0];
+  const panelWeight =
+    room.panelTypeId === 'custom' ? room.customPanelWeightKgM2 : panelPreset.weightKgM2;
+  const currentProfile = PROFILE_PRESETS[room.profileSystemId] || PROFILE_PRESETS['T24-38'];
+  const totalEstLoad = panelWeight + currentProfile.selfWeightKgM2 + (room.additionalLoadKgM2 || 0);
+
+  let hangerTypeId: RoomConfig['hangerTypeId'] = 'molla-doppia';
+  if (maxDropPlenum > 900) {
+    hangerTypeId = 'barra-m6';
+  } else if (maxDropPlenum > 450 || totalEstLoad > 8.5) {
+    hangerTypeId = 'nonius-rigido';
+  }
+
+  let hangerSpacingMm = 1200;
+  if (totalEstLoad > 10.5 || maxDropPlenum > 1000) {
+    hangerSpacingMm = 900;
+  } else if (totalEstLoad > 8.0) {
+    hangerSpacingMm = 1000;
+  }
+
+  const profileSystemId: RoomConfig['profileSystemId'] =
+    totalEstLoad > 9.5 || maxDropPlenum > 900
+      ? 'T24-38'
+      : room.profileSystemId === 'T15-38'
+      ? 'T15-38'
+      : 'T24-38';
+
+  const stabilityBracingEnabled = maxDropPlenum >= 700;
+
+  return {
+    roomHeightMm: effectiveRoomH,
+    ceilingHeightMm: effectiveCeilingH,
+    plenumHeightMm: plenum,
+    orientation,
+    alignment,
+    hangerTypeId,
+    hangerSpacingMm,
+    profileSystemId,
+    stabilityBracingEnabled,
+  };
+}
+
+export function calculateRoomStructural(room: RoomConfig): StructuralResult {
+  const effectiveRoomHeightMm = Math.max(2000, room.roomHeightMm || 3200);
+  const effectiveCeilingHeightMm = Math.min(
+    effectiveRoomHeightMm - 80,
+    Math.max(1800, room.ceilingHeightMm || 2700)
+  );
+  const effectivePlenumMm = Math.max(80, effectiveRoomHeightMm - effectiveCeilingHeightMm);
+  const profile = PROFILE_PRESETS[room.profileSystemId] || PROFILE_PRESETS['T24-38'];
+  const hangerCutLengthMm = Math.max(40, effectivePlenumMm - profile.mainHeightMm);
+
+  const { geom, polygon, rects: baseRects } = getRoomRectsAndGeom(room);
+  const Lx = Math.max(600, room.lengthMm);
+  const Ly = Math.max(600, room.widthMm);
+  const { minX, maxX, minY, maxY } = geom.bounds;
+  const polyForClip = geom.hasCurvedWall ? polygon : undefined;
+
+  const { blockingBoxes, curvedBlockingObs, dropSpecs } = getBlockingAndDropObstacles(
+    room,
+    effectiveCeilingHeightMm,
+    geom.bounds
+  );
+
+  const roomActiveBoxes = subtractBoxes(baseRects, blockingBoxes);
+  const allDropBoxes = dropSpecs.map((d) => d.box);
+  const mainLevelBoxes = subtractBoxes(roomActiveBoxes, allDropBoxes);
+
+  // Build non-overlapping elevation drop zones
+  const dropZones: DropCeilingZone[] = [];
+  let remainingForDrops = [...roomActiveBoxes];
+  let droppedAreaMm2 = 0;
+  let extraDropPerimeterMm = 0;
+
+  for (const spec of dropSpecs) {
+    const clipped = intersectBoxLists(remainingForDrops, [spec.box]);
+    remainingForDrops = subtractBoxes(remainingForDrops, [spec.box]);
+    if (clipped.length === 0) continue;
+
+    const metrics = measureBoxesRegion(clipped);
+    const curvedInDrop = measureCurvedObstaclesInBoxes(curvedBlockingObs, clipped, Lx, Ly, polyForClip);
+    let dropZoneAreaMm2 = metrics.areaMm2;
+    if (geom.hasCurvedWall) {
+      const clippedGross = measureBlockedBoxesInsidePolygon(clipped, polygon);
+      dropZoneAreaMm2 = clippedGross.blockedAreaMm2;
+    }
+    droppedAreaMm2 += Math.max(0, dropZoneAreaMm2 - curvedInDrop.areaMm2);
+
+    const riserEdges: DropCeilingZone['riserEdges'] = [];
+    for (const edge of metrics.edges) {
+      const mx = (edge.x1 + edge.x2) / 2 + edge.outNx * 6;
+      const my = (edge.y1 + edge.y2) / 2 + edge.outNy * 6;
+      if (isPointInsideRects(mx, my, roomActiveBoxes, 0) && (!polyForClip || isPointInPolygon(mx, my, polyForClip))) {
+        riserEdges.push({
+          x1: edge.x1,
+          y1: edge.y1,
+          x2: edge.x2,
+          y2: edge.y2,
+          lengthMm: edge.lengthMm,
+        });
+        extraDropPerimeterMm += edge.lengthMm;
+      }
+    }
+
+    dropZones.push({
+      obstacleId: spec.obs.id,
+      label: spec.obs.label,
+      ceilingHeightMm: spec.dropCeilH,
+      plenumMm: Math.max(80, effectiveRoomHeightMm - spec.dropCeilH),
+      dropFromMainMm: Math.max(0, effectiveCeilingHeightMm - spec.dropCeilH),
+      rects: clipped,
+      riserEdges,
+    });
+  }
+
+  let areaGrossMm2 = 0;
+  let activeAreaMm2 = 0;
+  let activePerimMm = 0;
+
+  if (!geom.hasCurvedWall) {
+    const grossMetrics = measureBoxesRegion(baseRects);
+    const activeMetrics = measureBoxesRegion(roomActiveBoxes);
+    areaGrossMm2 = grossMetrics.areaMm2;
+    activeAreaMm2 = activeMetrics.areaMm2;
+    activePerimMm = activeMetrics.perimeterMm;
+  } else {
+    areaGrossMm2 = computePolygonAreaMm2(polygon);
+    const outerPerimMm = computePolygonPerimeterMm(polygon);
+    const blockedPoly = measureBlockedBoxesInsidePolygon(blockingBoxes, polygon);
+    activeAreaMm2 = Math.max(0, areaGrossMm2 - blockedPoly.blockedAreaMm2);
+    activePerimMm = Math.max(0, outerPerimMm + blockedPoly.perimeterDeltaMm);
+  }
+
+  const curvedMetrics = measureCurvedObstaclesInBoxes(curvedBlockingObs, roomActiveBoxes, Lx, Ly, polyForClip);
+
+  const areaGrossM2 = areaGrossMm2 / 1_000_000;
+  const areaNetM2 = Math.max(0, activeAreaMm2 - curvedMetrics.areaMm2) / 1_000_000;
+  const areaExcludedM2 = Math.max(0, areaGrossM2 - areaNetM2);
+  const droppedAreaM2 = droppedAreaMm2 / 1_000_000;
+  const perimeterM = (activePerimMm + curvedMetrics.perimeterMm) / 1000;
+  const extraDropPerimeterM = extraDropPerimeterMm / 1000;
+
+  const originX = getGridOrigin(Lx, room.alignment);
+  const originY = getGridOrigin(Ly, room.alignment);
+
+  const fixtureMap = new Map<string, FixturePlacement['type']>();
+  for (const f of room.fixtures) {
+    fixtureMap.set(`${f.row}:${f.col}`, f.type);
+  }
+
+  const colStart = Math.floor((minX - originX) / MODULE_MM);
+  const colEnd = Math.ceil((maxX - originX) / MODULE_MM);
+  const rowStart = Math.floor((minY - originY) / MODULE_MM);
+  const rowEnd = Math.ceil((maxY - originY) / MODULE_MM);
+
+  const cells: GridTileCell[] = [];
+  let fullTileCount = 0;
+  let cutTileCount = 0;
+  let criticalCutCount = 0;
+  let minCutDimMm = MODULE_MM;
+  let fixturesTotalKg = 0;
+  let maxSingleFixtureKg = 0;
+
+  const mainRunners: GridSegment[] = [];
+  const crossTees1200: GridSegment[] = [];
+  const crossTees600: GridSegment[] = [];
+  const hangers: HangerPoint[] = [];
+
+  const mainBay = room.mainRunnerSpacingMm || 1200;
+  const hangerStep = Math.max(400, Math.min(1500, room.hangerSpacingMm || 1200));
+
+  const elevationZones: Array<{
+    key: string;
+    rects: RectBox[];
+    ceilingHeightMm: number;
+    isDroppedZone: boolean;
+  }> = [
+    {
+      key: 'main',
+      rects: mainLevelBoxes,
+      ceilingHeightMm: effectiveCeilingHeightMm,
+      isDroppedZone: false,
+    },
+    ...dropZones.map((dz, idx) => ({
+      key: `drop-${idx}`,
+      rects: dz.rects,
+      ceilingHeightMm: dz.ceilingHeightMm,
+      isDroppedZone: true,
+    })),
+  ];
+
+  const curvedAabbs = curvedBlockingObs.map((o) => getObstacleWorldAabb(o, Lx, Ly));
+
+  for (const zone of elevationZones) {
+    if (zone.rects.length === 0) continue;
+    const zoneCutLen = Math.max(40, effectiveRoomHeightMm - zone.ceilingHeightMm - profile.mainHeightMm);
+
+    // 1. Tiles clipped to this elevation zone (and curved/rotated obstacles)
+    for (let row = rowStart; row < rowEnd; row++) {
+      for (let col = colStart; col < colEnd; col++) {
+        const x = originX + col * MODULE_MM;
+        const y = originY + row * MODULE_MM;
+        const cellBox: RectBox = { x1: x, y1: y, x2: x + MODULE_MM, y2: y + MODULE_MM };
+        const clipRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+        let clippedArea = 0;
+        let cellMinDim = MODULE_MM;
+
+        for (const r of zone.rects) {
+          const inter = intersectRect(cellBox, r);
+          if (inter) {
+            const w = inter.x2 - inter.x1;
+            const h = inter.y2 - inter.y1;
+            clippedArea += w * h;
+            clipRects.push({ x: inter.x1, y: inter.y1, w, h });
+            cellMinDim = Math.min(cellMinDim, w, h);
+          }
+        }
+
+        let ratio = clippedArea / (MODULE_MM * MODULE_MM);
+        if (ratio < 0.005) continue;
+
+        if (polyForClip) {
+          const polyVis = getCellPolygonVisibilityRatio(clipRects, polyForClip);
+          ratio *= polyVis;
+          if (ratio < 0.015) continue;
+          if (polyVis < 0.985) {
+            cellMinDim = Math.min(cellMinDim, Math.max(40, polyVis * MODULE_MM));
+          }
+        }
+
+        if (
+          curvedBlockingObs.length > 0 &&
+          curvedAabbs.some((ab) => intersectRect(cellBox, ab) !== null)
+        ) {
+          const curveVis = getCellCurveVisibilityRatio(clipRects, curvedBlockingObs, Lx, Ly);
+          ratio *= curveVis;
+          if (ratio < 0.015) continue;
+          if (curveVis < 0.985) {
+            cellMinDim = Math.min(cellMinDim, Math.max(40, curveVis * MODULE_MM));
+          }
+        }
+
+        const isFull = ratio > 0.992;
+        const status: GridTileCell['status'] = isFull ? 'full' : 'cut';
+        const placedFixture = isFull ? fixtureMap.get(`${row}:${col}`) : undefined;
+
+        if (isFull) {
+          fullTileCount++;
+        } else {
+          cutTileCount++;
+          if (cellMinDim < minCutDimMm) minCutDimMm = cellMinDim;
+          if (cellMinDim < 150) criticalCutCount++;
+        }
+
+        if (placedFixture) {
+          const fw = FIXTURE_CATALOG[placedFixture].weightKg;
+          fixturesTotalKg += fw;
+          if (fw > maxSingleFixtureKg) maxSingleFixtureKg = fw;
+        }
+
+        cells.push({
+          id: `${row}:${col}:${zone.key}`,
+          row,
+          col,
+          xMm: x,
+          yMm: y,
+          wMm: MODULE_MM,
+          hMm: MODULE_MM,
+          ceilingHeightMm: zone.ceilingHeightMm,
+          isDroppedZone: zone.isDroppedZone,
+          status,
+          visibleAreaRatio: ratio,
+          minCutDimMm: cellMinDim,
+          clipRects,
+          fixture: placedFixture,
+        });
+      }
+    }
+
+    // 2. Framing runners & hangers clipped to this elevation zone, curved external walls, and curved/rotated obstacles
+    if (room.orientation === 0) {
+      const yLines: number[] = [];
+      const kStart = Math.floor((minY - originY) / mainBay) + 1;
+      const kEnd = Math.ceil((maxY - originY) / mainBay);
+      for (let k = kStart; k < kEnd; k++) {
+        const y = originY + k * mainBay;
+        if (y > minY + 20 && y < maxY - 20) yLines.push(y);
+      }
+
+      for (const y of yLines) {
+        const segs = clipHorizontalLine(y, minX, maxX, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+        for (const [x1, x2] of segs) {
+          mainRunners.push({
+            x1,
+            y1: y,
+            x2,
+            y2: y,
+            lengthMm: x2 - x1,
+            ceilingHeightMm: zone.ceilingHeightMm,
+          });
+          const segLen = x2 - x1;
+          if (segLen >= 80 && segLen <= 160) {
+            hangers.push({ x: (x1 + x2) / 2, y, ceilingHeightMm: zone.ceilingHeightMm, cutLengthMm: zoneCutLen });
+          } else if (segLen > 160) {
+            const edgeOffset = Math.min(350, segLen * 0.2);
+            let curX = x1 + edgeOffset;
+            const endX = x2 - edgeOffset;
+            hangers.push({ x: curX, y, ceilingHeightMm: zone.ceilingHeightMm, cutLengthMm: zoneCutLen });
+            while (curX + hangerStep < endX - 150) {
+              curX += hangerStep;
+              hangers.push({ x: curX, y, ceilingHeightMm: zone.ceilingHeightMm, cutLengthMm: zoneCutLen });
+            }
+            if (endX - curX > 140) {
+              hangers.push({ x: endX, y, ceilingHeightMm: zone.ceilingHeightMm, cutLengthMm: zoneCutLen });
+            }
+          }
+        }
+      }
+
+      const mStart = Math.floor((minX - originX) / MODULE_MM) + 1;
+      const mEnd = Math.ceil((maxX - originX) / MODULE_MM);
+      const yBoundaries = [minY, ...yLines, maxY];
+      for (let m = mStart; m < mEnd; m++) {
+        const x = originX + m * MODULE_MM;
+        if (x <= minX + 20 || x >= maxX - 20) continue;
+        for (let i = 0; i < yBoundaries.length - 1; i++) {
+          const ya = yBoundaries[i];
+          const yb = yBoundaries[i + 1];
+          const segs = clipVerticalLine(x, ya, yb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+          for (const [s1, s2] of segs) {
+            crossTees1200.push({
+              x1: x,
+              y1: s1,
+              x2: x,
+              y2: s2,
+              lengthMm: s2 - s1,
+              ceilingHeightMm: zone.ceilingHeightMm,
+            });
+          }
+        }
+      }
+
+      for (let k = kStart - 1; k < kEnd; k++) {
+        const yMid = originY + k * mainBay + MODULE_MM;
+        if (yMid <= minY + 20 || yMid >= maxY - 20) continue;
+        for (let m = mStart - 1; m < mEnd; m++) {
+          const xa = Math.max(minX, originX + m * MODULE_MM);
+          const xb = Math.min(maxX, originX + (m + 1) * MODULE_MM);
+          if (xb - xa <= 20) continue;
+          const segs = clipHorizontalLine(yMid, xa, xb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+          for (const [s1, s2] of segs) {
+            crossTees600.push({
+              x1: s1,
+              y1: yMid,
+              x2: s2,
+              y2: yMid,
+              lengthMm: s2 - s1,
+              ceilingHeightMm: zone.ceilingHeightMm,
+            });
+          }
+        }
+      }
+    } else {
+      const xLines: number[] = [];
+      const kStart = Math.floor((minX - originX) / mainBay) + 1;
+      const kEnd = Math.ceil((maxX - originX) / mainBay);
+      for (let k = kStart; k < kEnd; k++) {
+        const x = originX + k * mainBay;
+        if (x > minX + 20 && x < maxX - 20) xLines.push(x);
+      }
+
+      for (const x of xLines) {
+        const segs = clipVerticalLine(x, minY, maxY, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+        for (const [y1, y2] of segs) {
+          mainRunners.push({
+            x1: x,
+            y1,
+            x2: x,
+            y2,
+            lengthMm: y2 - y1,
+            ceilingHeightMm: zone.ceilingHeightMm,
+          });
+          const segLen = y2 - y1;
+          if (segLen >= 80 && segLen <= 160) {
+            hangers.push({ x, y: (y1 + y2) / 2, ceilingHeightMm: zone.ceilingHeightMm, cutLengthMm: zoneCutLen });
+          } else if (segLen > 160) {
+            const edgeOffset = Math.min(350, segLen * 0.2);
+            let curY = y1 + edgeOffset;
+            const endY = y2 - edgeOffset;
+            hangers.push({ x, y: curY, ceilingHeightMm: zone.ceilingHeightMm, cutLengthMm: zoneCutLen });
+            while (curY + hangerStep < endY - 150) {
+              curY += hangerStep;
+              hangers.push({ x, y: curY, ceilingHeightMm: zone.ceilingHeightMm, cutLengthMm: zoneCutLen });
+            }
+            if (endY - curY > 140) {
+              hangers.push({ x, y: endY, ceilingHeightMm: zone.ceilingHeightMm, cutLengthMm: zoneCutLen });
+            }
+          }
+        }
+      }
+
+      const mStart = Math.floor((minY - originY) / MODULE_MM) + 1;
+      const mEnd = Math.ceil((maxY - originY) / MODULE_MM);
+      const xBoundaries = [minX, ...xLines, maxX];
+      for (let m = mStart; m < mEnd; m++) {
+        const y = originY + m * MODULE_MM;
+        if (y <= minY + 20 || y >= maxY - 20) continue;
+        for (let i = 0; i < xBoundaries.length - 1; i++) {
+          const xa = xBoundaries[i];
+          const xb = xBoundaries[i + 1];
+          const segs = clipHorizontalLine(y, xa, xb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+          for (const [s1, s2] of segs) {
+            crossTees1200.push({
+              x1: s1,
+              y1: y,
+              x2: s2,
+              y2: y,
+              lengthMm: s2 - s1,
+              ceilingHeightMm: zone.ceilingHeightMm,
+            });
+          }
+        }
+      }
+
+      for (let k = kStart - 1; k < kEnd; k++) {
+        const xMid = originX + k * mainBay + MODULE_MM;
+        if (xMid <= minX + 20 || xMid >= maxX - 20) continue;
+        for (let m = mStart - 1; m < mEnd; m++) {
+          const ya = Math.max(minY, originY + m * MODULE_MM);
+          const yb = Math.min(maxY, originY + (m + 1) * MODULE_MM);
+          if (yb - ya <= 20) continue;
+          const segs = clipVerticalLine(xMid, ya, yb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+          for (const [s1, s2] of segs) {
+            crossTees600.push({
+              x1: xMid,
+              y1: s1,
+              x2: xMid,
+              y2: s2,
+              lengthMm: s2 - s1,
+              ceilingHeightMm: zone.ceilingHeightMm,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const stabilityBraces: Point2D[] = [];
+  if (room.stabilityBracingEnabled && areaNetM2 > 4) {
+    const stepGrid = 3600;
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    const nx = Math.max(1, Math.ceil(spanX / stepGrid));
+    const ny = Math.max(1, Math.ceil(spanY / stepGrid));
+    const stepX = spanX / (nx + 0.4);
+    const stepY = spanY / (ny + 0.4);
+    for (let ix = 0; ix < nx; ix++) {
+      for (let iy = 0; iy < ny; iy++) {
+        const bx = Math.round(minX + (ix + 0.7) * stepX);
+        const by = Math.round(minY + (iy + 0.7) * stepY);
+        if (
+          isPointInsideRects(bx, by, roomActiveBoxes, 200) &&
+          (!polyForClip || isPointInPolygon(bx, by, polyForClip)) &&
+          !curvedBlockingObs.some((obs) => isPointInsideObstacle(obs, bx, by, Lx, Ly))
+        ) {
+          stabilityBraces.push({ x: bx, y: by });
+        }
+      }
+    }
+  }
+
+  const panelPreset = PANEL_PRESETS.find((p) => p.id === room.panelTypeId) || PANEL_PRESETS[0];
+  const panelWeightKgM2 =
+    room.panelTypeId === 'custom' ? Math.max(0.5, room.customPanelWeightKgM2) : panelPreset.weightKgM2;
+  const hangerPreset = HANGER_PRESETS.find((h) => h.id === room.hangerTypeId) || HANGER_PRESETS[0];
+  const anchorPreset = ANCHOR_PRESETS.find((a) => a.id === room.anchorTypeId) || ANCHOR_PRESETS[0];
+
+  const gridWeightKgM2 = profile.selfWeightKgM2;
+  const fixtureAvgKgM2 = areaNetM2 > 0 ? fixturesTotalKg / areaNetM2 : 0;
+  const extraKgM2 = Math.max(0, room.additionalLoadKgM2);
+
+  const totalLoadKgM2 = panelWeightKgM2 + gridWeightKgM2 + fixtureAvgKgM2 + extraKgM2;
+  const totalCeilingWeightKg = totalLoadKgM2 * areaNetM2;
+  const safety = Math.max(1.0, room.safetyFactor || 1.5);
+  const designLoadKgM2 = totalLoadKgM2 * safety;
+
+  const spanScale = Math.min(2.2, Math.pow(1200 / hangerStep, 1.45));
+  const profileMaxLoadKgM2 = profile.maxLoadKgM2At1200 * spanScale;
+
+  const qLineNmm = ((totalLoadKgM2 * (mainBay / 1000)) * GRAVITY) / 1000;
+  const pointN = maxSingleFixtureKg * GRAVITY * 0.5;
+  const estimatedDeflectionMm =
+    (qLineNmm * Math.pow(hangerStep, 4)) / (185 * STEEL_E_MPA * profile.ixMainMm4) +
+    (pointN * Math.pow(hangerStep, 3)) / (96 * STEEL_E_MPA * profile.ixMainMm4);
+  const deflectionLimitMm = Math.min(3.0, hangerStep / 400);
+
+  const crossTeeLoadKg = (totalLoadKgM2 * 0.72 + maxSingleFixtureKg * 0.5) * safety;
+
+  const hangerCount = Math.max(1, hangers.length);
+  const avgHangerLoadKg = totalCeilingWeightKg / hangerCount;
+  const tribAreaHangerM2 = (mainBay / 1000) * (hangerStep / 1000);
+  const maxHangerLoadKg = (totalLoadKgM2 * tribAreaHangerM2 + maxSingleFixtureKg * 0.5) * safety;
+  const hangerCapacityKg = Math.min(hangerPreset.capacityKg, anchorPreset.capacityKg);
+
+  const maxZonePlenumMm = dropZones.reduce((m, z) => Math.max(m, z.plenumMm), effectivePlenumMm);
+
+  const checks: VerificationCheck[] = [
+    {
+      id: 'load-profile',
+      category: 'Struttura',
+      title: `Portata orditura principale (${profile.seriesLabel} · ${profile.mainSku})`,
+      demandLabel: 'Carico di calcolo',
+      demandValue: designLoadKgM2,
+      capacityLabel: 'Portata max profilo',
+      capacityValue: profileMaxLoadKgM2,
+      unit: 'kg/m²',
+      utilizationRatio: designLoadKgM2 / profileMaxLoadKgM2,
+      status: computeStatus(designLoadKgM2 / profileMaxLoadKgM2),
+      note: `Carico reale ${totalLoadKgM2.toFixed(1)} kg/m² × coeff. sicurezza ${safety.toFixed(1)} · Barre da ${profile.mainLengthMm} mm · Passo pendini ${hangerStep} mm`,
+    },
+    {
+      id: 'load-cross',
+      category: 'Traversini',
+      title: `Tenuta traversino 1200 mm (${profile.cross1200Sku})`,
+      demandLabel: 'Peso stimato',
+      demandValue: crossTeeLoadKg,
+      capacityLabel: 'Portata max',
+      capacityValue: profile.maxCrossLoadKg,
+      unit: 'kg',
+      utilizationRatio: crossTeeLoadKg / profile.maxCrossLoadKg,
+      status: computeStatus(crossTeeLoadKg / profile.maxCrossLoadKg),
+      note:
+        maxSingleFixtureKg >= 6
+          ? `Corpo da ${maxSingleFixtureKg.toFixed(1)} kg: consigliata sospensione indipendente su carichi pesanti`
+          : maxSingleFixtureKg > 0
+          ? `Considera il corpo più pesante inserito (${maxSingleFixtureKg.toFixed(1)} kg)`
+          : 'Carico ripartito standard su modulo 60×120 cm',
+    },
+    {
+      id: 'deflection',
+      category: 'Planarità',
+      title: 'Abbassamento stimato tra pendini',
+      demandLabel: 'Freccia stimata',
+      demandValue: estimatedDeflectionMm,
+      capacityLabel: 'Limite planarità',
+      capacityValue: deflectionLimitMm,
+      unit: 'mm',
+      utilizationRatio: estimatedDeflectionMm / deflectionLimitMm,
+      status: computeStatus(estimatedDeflectionMm / deflectionLimitMm),
+      note: `Luce tra pendini ${hangerStep} mm · Plenum max ${maxZonePlenumMm} mm`,
+    },
+    {
+      id: 'hanger-load',
+      category: 'Fissaggi',
+      title: 'Tenuta singolo pendino e tassello a solaio',
+      demandLabel: 'Carico max punto',
+      demandValue: maxHangerLoadKg,
+      capacityLabel: 'Tenuta min',
+      capacityValue: hangerCapacityKg,
+      unit: 'kg',
+      utilizationRatio: maxHangerLoadKg / hangerCapacityKg,
+      status: computeStatus(maxHangerLoadKg / hangerCapacityKg),
+      note: `${hangerPreset.name} (taglio base L ≈ ${hangerCutLengthMm} mm) + ${anchorPreset.name}`,
+    },
+  ];
+
+  const overallStatus: CheckStatus = checks.some((c) => c.status === 'fail')
+    ? 'fail'
+    : checks.some((c) => c.status === 'warning')
+    ? 'warning'
+    : 'ok';
+
+  // Bill of Materials (Computo) — Catalogo Akifix Star Line (barre portanti da 3600 mm)
+  const waste = Math.max(0, room.wastePercent ?? 5);
+  const wasteMult = 1 + waste / 100;
+
+  const fixtureCount = cells.filter((c) => c.fixture !== undefined).length;
+  const netPanelTiles = Math.max(0, fullTileCount - fixtureCount) + cutTileCount;
+  const grossPanelTiles = Math.ceil(netPanelTiles * wasteMult);
+  const netPanelM2 = netPanelTiles * 0.36;
+  const grossPanelM2 = netPanelM2 * wasteMult;
+  const panelPacks = Math.ceil(grossPanelTiles / panelPreset.packTiles);
+  const panelUnitPrice = room.priceOverrides['PANN-60'] ?? panelPreset.unitPriceM2;
+
+  const mainBarLengthM = profile.mainLengthMm / 1000;
+  const mainRunnerNetM = mainRunners.reduce((acc, s) => acc + s.lengthMm / 1000, 0);
+  const mainRunnerGrossBars = Math.ceil((mainRunnerNetM * wasteMult) / mainBarLengthM);
+  const mainRunnerPrice =
+    room.priceOverrides[profile.mainSku] ??
+    room.priceOverrides['PORT-3700'] ??
+    DEFAULT_BASE_PRICES[profile.mainSku] ??
+    7.6;
+
+  const cross1200NetPcs = crossTees1200.length;
+  const cross1200GrossPcs = Math.ceil(cross1200NetPcs * wasteMult);
+  const cross1200Price =
+    room.priceOverrides[profile.cross1200Sku] ??
+    room.priceOverrides['TRAV-1200'] ??
+    DEFAULT_BASE_PRICES[profile.cross1200Sku] ??
+    2.55;
+
+  const cross600NetPcs = crossTees600.length;
+  const cross600GrossPcs = Math.ceil(cross600NetPcs * wasteMult);
+  const cross600Price =
+    room.priceOverrides[profile.cross600Sku] ??
+    room.priceOverrides['TRAV-600'] ??
+    DEFAULT_BASE_PRICES[profile.cross600Sku] ??
+    1.4;
+
+  // Include perimeter around obstacles + step transitions on lowered abbassi
+  const wallAngleNetM = perimeterM + extraDropPerimeterM;
+  const wallAngleGrossBars = Math.ceil((wallAngleNetM * wasteMult) / 3.0);
+  const wallAnglePrice =
+    room.priceOverrides['AK-ANG-3000'] ??
+    room.priceOverrides['ANG-3000'] ??
+    DEFAULT_BASE_PRICES['AK-ANG-3000'] ??
+    4.85;
+
+  const hangerNetPcs = hangers.length;
+  const hangerGrossPcs = Math.ceil(hangerNetPcs * wasteMult);
+  const hangerPrice =
+    room.priceOverrides[hangerPreset.sku] ??
+    room.priceOverrides['PENDINO'] ??
+    hangerPreset.unitPrice;
+  const anchorPrice =
+    room.priceOverrides[anchorPreset.sku] ??
+    room.priceOverrides['TASSELLO'] ??
+    anchorPreset.unitPrice;
+
+  const braceNetPcs = stabilityBraces.length;
+  const bracePrice =
+    room.priceOverrides['AK-RINF-45'] ??
+    room.priceOverrides['RINFORZO-45'] ??
+    DEFAULT_BASE_PRICES['AK-RINF-45'] ??
+    24.0;
+
+  const anchorNetPcs = hangerNetPcs + braceNetPcs * 4;
+  const anchorGrossPcs = Math.ceil(anchorNetPcs * wasteMult);
+
+  const bom: BomItem[] = [
+    {
+      sku: 'PANN-60',
+      category: 'Pannelli',
+      description: `Pannelli 600×600 mm — ${panelPreset.name}`,
+      unit: 'm²',
+      netQty: netPanelM2,
+      wastePercent: waste,
+      grossQty: grossPanelM2,
+      netPieces: netPanelTiles,
+      grossPieces: grossPanelTiles,
+      packSize: panelPreset.packTiles,
+      packsRequired: panelPacks,
+      unitPrice: panelUnitPrice,
+      totalPrice: grossPanelM2 * panelUnitPrice,
+    },
+    {
+      sku: profile.mainSku,
+      category: 'Orditura',
+      description: `Profilo Portante ${profile.seriesLabel} (${profile.faceWidthMm}×${profile.mainHeightMm} mm · L = ${profile.mainLengthMm} mm)`,
+      unit: 'pz',
+      netQty: Math.ceil(mainRunnerNetM / mainBarLengthM),
+      wastePercent: waste,
+      grossQty: mainRunnerGrossBars,
+      packSize: profile.mainPackSize,
+      packsRequired: Math.ceil(mainRunnerGrossBars / profile.mainPackSize),
+      unitPrice: mainRunnerPrice,
+      totalPrice: mainRunnerGrossBars * mainRunnerPrice,
+    },
+    {
+      sku: profile.cross1200Sku,
+      category: 'Orditura',
+      description: `Traversino Intermedio ${profile.seriesLabel} (${profile.faceWidthMm}×${profile.mainHeightMm} mm · L = 1200 mm)`,
+      unit: 'pz',
+      netQty: cross1200NetPcs,
+      wastePercent: waste,
+      grossQty: cross1200GrossPcs,
+      packSize: profile.cross1200PackSize,
+      packsRequired: Math.ceil(cross1200GrossPcs / profile.cross1200PackSize),
+      unitPrice: cross1200Price,
+      totalPrice: cross1200GrossPcs * cross1200Price,
+    },
+    {
+      sku: profile.cross600Sku,
+      category: 'Orditura',
+      description: `Traversino Corto ${profile.seriesLabel} (${profile.faceWidthMm}×${profile.mainHeightMm} mm · L = 600 mm)`,
+      unit: 'pz',
+      netQty: cross600NetPcs,
+      wastePercent: waste,
+      grossQty: cross600GrossPcs,
+      packSize: profile.cross600PackSize,
+      packsRequired: Math.ceil(cross600GrossPcs / profile.cross600PackSize),
+      unitPrice: cross600Price,
+      totalPrice: cross600GrossPcs * cross600Price,
+    },
+    {
+      sku: 'AK-ANG-3000',
+      category: 'Orditura',
+      description: `Angolare Perimetrale a L Akifix ${room.wallAngleWidthMm}×24 mm (L = 3000 mm · incl. contorni obblighi/abbassi)`,
+      unit: 'pz',
+      netQty: Math.ceil(wallAngleNetM / 3.0),
+      wastePercent: waste,
+      grossQty: wallAngleGrossBars,
+      packSize: 30,
+      packsRequired: Math.ceil(wallAngleGrossBars / 30),
+      unitPrice: wallAnglePrice,
+      totalPrice: wallAngleGrossBars * wallAnglePrice,
+    },
+    {
+      sku: hangerPreset.sku,
+      category: 'Sospensioni',
+      description: `${hangerPreset.name} (Plenum ${effectivePlenumMm}${maxZonePlenumMm > effectivePlenumMm ? `–${maxZonePlenumMm}` : ''} mm)`,
+      unit: 'pz',
+      netQty: hangerNetPcs,
+      wastePercent: waste,
+      grossQty: hangerGrossPcs,
+      packSize: hangerPreset.packSize,
+      packsRequired: Math.ceil(hangerGrossPcs / hangerPreset.packSize),
+      unitPrice: hangerPrice,
+      totalPrice: hangerGrossPcs * hangerPrice,
+    },
+    {
+      sku: anchorPreset.sku,
+      category: 'Sospensioni',
+      description: anchorPreset.name,
+      unit: 'pz',
+      netQty: anchorNetPcs,
+      wastePercent: waste,
+      grossQty: anchorGrossPcs,
+      packSize: anchorPreset.packSize,
+      packsRequired: Math.ceil(anchorGrossPcs / anchorPreset.packSize),
+      unitPrice: anchorPrice,
+      totalPrice: anchorGrossPcs * anchorPrice,
+    },
+  ];
+
+  if (extraDropPerimeterM > 0.05) {
+    const velettaGross = extraDropPerimeterM * wasteMult;
+    const velettaPrice = room.priceOverrides['AK-VELETTA'] ?? DEFAULT_BASE_PRICES['AK-VELETTA'] ?? 16.5;
+    bom.push({
+      sku: 'AK-VELETTA',
+      category: 'Accessori',
+      description: 'Fascia / Veletta verticale di chiusura salto quota abbassi (profili + lastra)',
+      unit: 'ml',
+      netQty: extraDropPerimeterM,
+      wastePercent: waste,
+      grossQty: velettaGross,
+      packSize: 3,
+      packsRequired: Math.ceil(velettaGross / 3),
+      unitPrice: velettaPrice,
+      totalPrice: velettaGross * velettaPrice,
+    });
+  }
+
+  if (room.stabilityBracingEnabled && braceNetPcs > 0) {
+    bom.push({
+      sku: 'AK-RINF-45',
+      category: 'Accessori',
+      description: `Kit Rinforzo Laterale di Stabilità a 45° Akifix (Plenum max ${maxZonePlenumMm} mm)`,
+      unit: 'kit',
+      netQty: braceNetPcs,
+      wastePercent: 0,
+      grossQty: braceNetPcs,
+      packSize: 1,
+      packsRequired: braceNetPcs,
+      unitPrice: bracePrice,
+      totalPrice: braceNetPcs * bracePrice,
+    });
+  }
+
+  const totalMaterialCost = bom.reduce((sum, item) => sum + item.totalPrice, 0);
+  const costPerM2 = areaNetM2 > 0 ? totalMaterialCost / areaNetM2 : 0;
+
+  const computoMetrico = buildComputoFromStructuralMetrics({
+    lunghezzaMm: Lx,
+    larghezzaMm: Ly,
+    areaNetM2,
+    perimeterM,
+    extraDropPerimeterM,
+    plenumMm: effectivePlenumMm,
+    taglioPendinoMm: hangerCutLengthMm,
+    fullTileCount,
+    cutTileCount,
+    fixtureCount,
+    mainRunners,
+    crossTees1200,
+    crossTees600,
+    hangersCount: hangers.length,
+    passoPendiniMm: hangerStep,
+    lunghezzaBarraPrimariaMm: profile.mainLengthMm,
+    lunghezzaBarraAngolareMm: 3000,
+    scartoPercent: waste,
+  });
+
+  return {
+    polygon,
+    curvedWallSummaries: geom.curvedWallSummaries,
+    areaGrossM2,
+    areaExcludedM2,
+    areaNetM2,
+    droppedAreaM2,
+    perimeterM,
+    extraDropPerimeterM,
+    effectiveRoomHeightMm,
+    effectiveCeilingHeightMm,
+    effectivePlenumMm,
+    hangerCutLengthMm,
+    dropZones,
+    cells,
+    fullTileCount,
+    cutTileCount,
+    criticalCutCount,
+    minCutDimMm,
+    mainRunners,
+    crossTees1200,
+    crossTees600,
+    hangers,
+    stabilityBraces,
+    panelWeightKgM2,
+    gridWeightKgM2,
+    fixturesTotalKg,
+    totalLoadKgM2,
+    totalCeilingWeightKg,
+    designLoadKgM2,
+    profileMaxLoadKgM2,
+    estimatedDeflectionMm,
+    deflectionLimitMm,
+    avgHangerLoadKg,
+    maxHangerLoadKg,
+    hangerCapacityKg,
+    checks,
+    overallStatus,
+    bom,
+    computoMetrico,
+    totalMaterialCost,
+    costPerM2,
+  };
+}
