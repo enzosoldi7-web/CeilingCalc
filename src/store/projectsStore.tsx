@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { calculateRoomStructural, computeAutoFramingPatch } from '../engine/structuralEngine';
 import { Project, RoomConfig, StructuralResult } from '../types/ceiling';
 
@@ -223,12 +223,49 @@ export interface NewProjectInput {
   notes: string;
 }
 
+interface HistorySnapshot {
+  projects: Project[];
+  activeProjectId: string;
+  activeRoomId: string;
+}
+
+interface HistoryStoreState {
+  past: HistorySnapshot[];
+  present: HistorySnapshot;
+  future: HistorySnapshot[];
+  lastCoalesceKey: string | null;
+  lastCoalesceAt: number;
+}
+
+const MAX_HISTORY_STEPS = 60;
+const COALESCE_WINDOW_MS = 450;
+const COALESCEABLE_ROOM_KEYS = new Set<string>([
+  'code',
+  'name',
+  'lengthMm',
+  'widthMm',
+  'cutLengthMm',
+  'cutWidthMm',
+  'roomHeightMm',
+  'ceilingHeightMm',
+  'additionalLoadKgM2',
+  'customPanelWeightKgM2',
+  'wastePercent',
+  'priceOverrides',
+]);
+
 interface ProjectsContextValue {
   projects: Project[];
   activeProject: Project | null;
   activeRoom: RoomConfig | null;
   roomResult: StructuralResult | null;
   projectRoomResults: Array<{ room: RoomConfig; result: StructuralResult }>;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  undo: () => void;
+  redo: () => void;
   selectProject: (projectId: string) => void;
   selectRoom: (roomId: string) => void;
   createProject: (input?: Partial<NewProjectInput>) => void;
@@ -350,10 +387,39 @@ function buildDefaultRoom(id: string, code = 'LOC-01', name = 'Stanza Principale
   };
 }
 
+function resolveSelection(snapshot: HistorySnapshot): {
+  activeProject: Project | null;
+  activeRoom: RoomConfig | null;
+} {
+  const activeProject =
+    snapshot.projects.find((p) => p.id === snapshot.activeProjectId) ||
+    snapshot.projects[0] ||
+    null;
+  const activeRoom = activeProject
+    ? activeProject.rooms.find((r) => r.id === snapshot.activeRoomId) ||
+      activeProject.rooms[0] ||
+      null
+    : null;
+  return { activeProject, activeRoom };
+}
+
 export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [projects, setProjects] = useState<Project[]>(loadInitialProjects);
-  const [activeProjectId, setActiveProjectId] = useState<string>(() => loadInitialProjects()[0]?.id || '');
-  const [activeRoomId, setActiveRoomId] = useState<string>(() => loadInitialProjects()[0]?.rooms[0]?.id || '');
+  const [history, setHistory] = useState<HistoryStoreState>(() => {
+    const initialProjects = loadInitialProjects();
+    return {
+      past: [],
+      present: {
+        projects: initialProjects,
+        activeProjectId: initialProjects[0]?.id || '',
+        activeRoomId: initialProjects[0]?.rooms[0]?.id || '',
+      },
+      future: [],
+      lastCoalesceKey: null,
+      lastCoalesceAt: 0,
+    };
+  });
+
+  const { projects, activeProjectId, activeRoomId } = history.present;
 
   useEffect(() => {
     try {
@@ -395,15 +461,98 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   }, [projectRoomResults, activeRoom]);
 
+  const commitMutation = (
+    updater: (present: HistorySnapshot) => HistorySnapshot | null,
+    coalesceKey: string | null = null
+  ) => {
+    const now = Date.now();
+    setHistory((prev) => {
+      const nextPresent = updater(prev.present);
+      if (!nextPresent || nextPresent === prev.present) return prev;
+
+      const canCoalesce =
+        coalesceKey !== null &&
+        prev.lastCoalesceKey === coalesceKey &&
+        now - prev.lastCoalesceAt < COALESCE_WINDOW_MS &&
+        prev.past.length > 0;
+
+      if (canCoalesce) {
+        return {
+          ...prev,
+          present: nextPresent,
+          future: [],
+          lastCoalesceKey: coalesceKey,
+          lastCoalesceAt: now,
+        };
+      }
+
+      const nextPast = [...prev.past, prev.present];
+      if (nextPast.length > MAX_HISTORY_STEPS) {
+        nextPast.shift();
+      }
+      return {
+        past: nextPast,
+        present: nextPresent,
+        future: [],
+        lastCoalesceKey: coalesceKey,
+        lastCoalesceAt: now,
+      };
+    });
+  };
+
+  const undo = useCallback(() => {
+    setHistory((prev) => {
+      if (prev.past.length === 0) return prev;
+      const previous = prev.past[prev.past.length - 1];
+      return {
+        past: prev.past.slice(0, -1),
+        present: previous,
+        future: [prev.present, ...prev.future].slice(0, MAX_HISTORY_STEPS),
+        lastCoalesceKey: null,
+        lastCoalesceAt: 0,
+      };
+    });
+  }, []);
+
+  const redo = useCallback(() => {
+    setHistory((prev) => {
+      if (prev.future.length === 0) return prev;
+      const next = prev.future[0];
+      return {
+        past: [...prev.past, prev.present].slice(-MAX_HISTORY_STEPS),
+        present: next,
+        future: prev.future.slice(1),
+        lastCoalesceKey: null,
+        lastCoalesceAt: 0,
+      };
+    });
+  }, []);
+
   const selectProject = (projectId: string) => {
-    const found = projects.find((p) => p.id === projectId);
-    if (!found) return;
-    setActiveProjectId(found.id);
-    setActiveRoomId(found.rooms[0]?.id || '');
+    setHistory((prev) => {
+      const found = prev.present.projects.find((p) => p.id === projectId);
+      if (!found) return prev;
+      return {
+        ...prev,
+        present: {
+          ...prev.present,
+          activeProjectId: found.id,
+          activeRoomId: found.rooms[0]?.id || '',
+        },
+        lastCoalesceKey: null,
+      };
+    });
   };
 
   const selectRoom = (roomId: string) => {
-    setActiveRoomId(roomId);
+    setHistory((prev) => ({
+      ...prev,
+      present: {
+        ...prev.present,
+        activeRoomId: roomId,
+      },
+      lastCoalesceKey: null,
+    }));
   };
 
   const createProject = (input?: Partial<NewProjectInput>) => {
@@ -411,216 +560,259 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const id = `comm-${Date.now()}`;
     const roomId = `room-${Date.now()}`;
     const defaultRoom = buildDefaultRoom(roomId);
-    const newProj: Project = {
-      id,
-      code: input?.code?.trim() || `COM-${now.getFullYear()}-${String(projects.length + 20).padStart(3, '0')}`,
-      name: input?.name?.trim() || `Nuova Commessa ${projects.length + 1}`,
-      client: input?.client?.trim() || 'Nuovo Cliente',
-      clientAddress: input?.clientAddress?.trim() || '',
-      clientContact: input?.clientContact?.trim() || '',
-      location: input?.location?.trim() || 'Italia',
-      designer: input?.designer?.trim() || 'Ufficio Tecnico',
-      notes: input?.notes?.trim() || '',
-      updatedAt: now.toISOString(),
-      rooms: [defaultRoom],
-    };
-    setProjects((prev) => [newProj, ...prev]);
-    setActiveProjectId(id);
-    setActiveRoomId(roomId);
+    commitMutation((present) => {
+      const newProj: Project = {
+        id,
+        code:
+          input?.code?.trim() ||
+          `COM-${now.getFullYear()}-${String(present.projects.length + 20).padStart(3, '0')}`,
+        name: input?.name?.trim() || `Nuova Commessa ${present.projects.length + 1}`,
+        client: input?.client?.trim() || 'Nuovo Cliente',
+        clientAddress: input?.clientAddress?.trim() || '',
+        clientContact: input?.clientContact?.trim() || '',
+        location: input?.location?.trim() || 'Italia',
+        designer: input?.designer?.trim() || 'Ufficio Tecnico',
+        notes: input?.notes?.trim() || '',
+        updatedAt: now.toISOString(),
+        rooms: [defaultRoom],
+      };
+      return {
+        projects: [newProj, ...present.projects],
+        activeProjectId: id,
+        activeRoomId: roomId,
+      };
+    });
   };
 
   const duplicateProject = (projectId: string) => {
-    const src = projects.find((p) => p.id === projectId);
-    if (!src) return;
-    const id = `comm-${Date.now()}`;
-    const clonedRooms = src.rooms.map((r, idx) => ({
-      ...r,
-      id: `room-${Date.now()}-${idx}`,
-      curvedWalls: r.curvedWalls ? { ...r.curvedWalls } : undefined,
-      customVertices: r.customVertices ? r.customVertices.map((v) => ({ ...v })) : undefined,
-      customWallBulges: r.customWallBulges ? [...r.customWallBulges] : undefined,
-      fixtures: r.fixtures.map((f) => ({ ...f })),
-      obstacles: r.obstacles.map((o) => ({ ...o })),
-      openings: (r.openings || []).map((op) => ({ ...op })),
-      observer: r.observer ? { ...r.observer } : undefined,
-      priceOverrides: { ...r.priceOverrides },
-    }));
-    const copy: Project = {
-      ...src,
-      id,
-      code: `${src.code}-COP`,
-      name: `${src.name} (Copia)`,
-      updatedAt: new Date().toISOString(),
-      rooms: clonedRooms,
-    };
-    setProjects((prev) => [copy, ...prev]);
-    setActiveProjectId(id);
-    setActiveRoomId(clonedRooms[0]?.id || '');
+    commitMutation((present) => {
+      const src = present.projects.find((p) => p.id === projectId);
+      if (!src) return null;
+      const id = `comm-${Date.now()}`;
+      const clonedRooms = src.rooms.map((r, idx) => ({
+        ...r,
+        id: `room-${Date.now()}-${idx}`,
+        curvedWalls: r.curvedWalls ? { ...r.curvedWalls } : undefined,
+        customVertices: r.customVertices ? r.customVertices.map((v) => ({ ...v })) : undefined,
+        customWallBulges: r.customWallBulges ? [...r.customWallBulges] : undefined,
+        fixtures: r.fixtures.map((f) => ({ ...f })),
+        obstacles: r.obstacles.map((o) => ({ ...o })),
+        openings: (r.openings || []).map((op) => ({ ...op })),
+        observer: r.observer ? { ...r.observer } : undefined,
+        priceOverrides: { ...r.priceOverrides },
+      }));
+      const copy: Project = {
+        ...src,
+        id,
+        code: `${src.code}-COP`,
+        name: `${src.name} (Copia)`,
+        updatedAt: new Date().toISOString(),
+        rooms: clonedRooms,
+      };
+      return {
+        projects: [copy, ...present.projects],
+        activeProjectId: id,
+        activeRoomId: clonedRooms[0]?.id || '',
+      };
+    });
   };
 
   const deleteProject = (projectId: string) => {
-    const remaining = projects.filter((p) => p.id !== projectId);
-    setProjects(remaining);
-    if (activeProjectId === projectId || !remaining.some((p) => p.id === activeProjectId)) {
-      setActiveProjectId(remaining[0]?.id || '');
-      setActiveRoomId(remaining[0]?.rooms[0]?.id || '');
-    }
+    commitMutation((present) => {
+      if (!present.projects.some((p) => p.id === projectId)) return null;
+      const remaining = present.projects.filter((p) => p.id !== projectId);
+      const keepActive =
+        present.activeProjectId !== projectId &&
+        remaining.some((p) => p.id === present.activeProjectId);
+      return {
+        projects: remaining,
+        activeProjectId: keepActive ? present.activeProjectId : remaining[0]?.id || '',
+        activeRoomId: keepActive ? present.activeRoomId : remaining[0]?.rooms[0]?.id || '',
+      };
+    });
   };
 
   const updateActiveProject = (patch: Partial<Omit<Project, 'id' | 'rooms'>>) => {
-    if (!activeProject) return;
-    setProjects((prev) =>
-      prev.map((p) =>
-        p.id === activeProject.id
-          ? { ...p, ...patch, updatedAt: new Date().toISOString() }
-          : p
-      )
-    );
+    const sig = Object.keys(patch).sort().join(',');
+    commitMutation((present) => {
+      const { activeProject: curProj } = resolveSelection(present);
+      if (!curProj) return null;
+      return {
+        ...present,
+        projects: present.projects.map((p) =>
+          p.id === curProj.id ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p
+        ),
+      };
+    }, `proj-edit:${sig}`);
   };
 
   const createRoom = () => {
-    if (!activeProject) return;
-    const newId = `room-${Date.now()}`;
-    const nextNum = activeProject.rooms.length + 1;
-    const code = `LOC-${String(nextNum).padStart(2, '0')}`;
-    const name = `Stanza ${nextNum}`;
-    const newRoom: RoomConfig = activeRoom
-      ? {
-          ...activeRoom,
-          id: newId,
-          code,
-          name,
-          shape: activeRoom.shape === 'custom' ? 'rect' : activeRoom.shape,
-          curvedWalls: undefined,
-          customVertices: undefined,
-          customWallBulges: undefined,
-          fixtures: [],
-          obstacles: [],
-          openings: [],
-          observer: undefined,
-          priceOverrides: { ...activeRoom.priceOverrides },
-        }
-      : buildDefaultRoom(newId, code, name);
-    setProjects((prev) =>
-      prev.map((p) =>
-        p.id === activeProject.id
-          ? {
-              ...p,
-              updatedAt: new Date().toISOString(),
-              rooms: [...p.rooms, newRoom],
-            }
-          : p
-      )
-    );
-    setActiveRoomId(newId);
+    commitMutation((present) => {
+      const { activeProject: curProj, activeRoom: curRoom } = resolveSelection(present);
+      if (!curProj) return null;
+      const newId = `room-${Date.now()}`;
+      const nextNum = curProj.rooms.length + 1;
+      const code = `LOC-${String(nextNum).padStart(2, '0')}`;
+      const name = `Stanza ${nextNum}`;
+      const newRoom: RoomConfig = curRoom
+        ? {
+            ...curRoom,
+            id: newId,
+            code,
+            name,
+            shape: curRoom.shape === 'custom' ? 'rect' : curRoom.shape,
+            curvedWalls: undefined,
+            customVertices: undefined,
+            customWallBulges: undefined,
+            fixtures: [],
+            obstacles: [],
+            openings: [],
+            observer: undefined,
+            priceOverrides: { ...curRoom.priceOverrides },
+          }
+        : buildDefaultRoom(newId, code, name);
+      return {
+        ...present,
+        projects: present.projects.map((p) =>
+          p.id === curProj.id
+            ? {
+                ...p,
+                updatedAt: new Date().toISOString(),
+                rooms: [...p.rooms, newRoom],
+              }
+            : p
+        ),
+        activeRoomId: newId,
+      };
+    });
   };
 
   const duplicateRoom = (roomId: string) => {
-    if (!activeProject) return;
-    const src = activeProject.rooms.find((r) => r.id === roomId);
-    if (!src) return;
-    const newId = `room-${Date.now()}`;
-    const copy: RoomConfig = {
-      ...src,
-      id: newId,
-      code: `${src.code}-B`,
-      name: `${src.name} (Copia)`,
-      curvedWalls: src.curvedWalls ? { ...src.curvedWalls } : undefined,
-      customVertices: src.customVertices ? src.customVertices.map((v) => ({ ...v })) : undefined,
-      customWallBulges: src.customWallBulges ? [...src.customWallBulges] : undefined,
-      fixtures: src.fixtures.map((f) => ({ ...f })),
-      obstacles: src.obstacles.map((o) => ({ ...o })),
-      openings: (src.openings || []).map((op) => ({ ...op })),
-      observer: src.observer ? { ...src.observer } : undefined,
-      priceOverrides: { ...src.priceOverrides },
-    };
-    setProjects((prev) =>
-      prev.map((p) =>
-        p.id === activeProject.id
-          ? {
-              ...p,
-              updatedAt: new Date().toISOString(),
-              rooms: [...p.rooms, copy],
-            }
-          : p
-      )
-    );
-    setActiveRoomId(newId);
+    commitMutation((present) => {
+      const { activeProject: curProj } = resolveSelection(present);
+      if (!curProj) return null;
+      const src = curProj.rooms.find((r) => r.id === roomId);
+      if (!src) return null;
+      const newId = `room-${Date.now()}`;
+      const copy: RoomConfig = {
+        ...src,
+        id: newId,
+        code: `${src.code}-B`,
+        name: `${src.name} (Copia)`,
+        curvedWalls: src.curvedWalls ? { ...src.curvedWalls } : undefined,
+        customVertices: src.customVertices ? src.customVertices.map((v) => ({ ...v })) : undefined,
+        customWallBulges: src.customWallBulges ? [...src.customWallBulges] : undefined,
+        fixtures: src.fixtures.map((f) => ({ ...f })),
+        obstacles: src.obstacles.map((o) => ({ ...o })),
+        openings: (src.openings || []).map((op) => ({ ...op })),
+        observer: src.observer ? { ...src.observer } : undefined,
+        priceOverrides: { ...src.priceOverrides },
+      };
+      return {
+        ...present,
+        projects: present.projects.map((p) =>
+          p.id === curProj.id
+            ? {
+                ...p,
+                updatedAt: new Date().toISOString(),
+                rooms: [...p.rooms, copy],
+              }
+            : p
+        ),
+        activeRoomId: newId,
+      };
+    });
   };
 
   const deleteRoom = (roomId: string) => {
-    if (!activeProject) return;
-    const remaining = activeProject.rooms.filter((r) => r.id !== roomId);
-    setProjects((prev) =>
-      prev.map((p) =>
-        p.id === activeProject.id
-          ? {
-              ...p,
-              updatedAt: new Date().toISOString(),
-              rooms: remaining,
-            }
-          : p
-      )
-    );
-    if (activeRoomId === roomId || activeRoom?.id === roomId) {
-      setActiveRoomId(remaining[0]?.id || '');
-    }
+    commitMutation((present) => {
+      const { activeProject: curProj, activeRoom: curRoom } = resolveSelection(present);
+      if (!curProj) return null;
+      const remaining = curProj.rooms.filter((r) => r.id !== roomId);
+      const needsNewRoom = present.activeRoomId === roomId || curRoom?.id === roomId;
+      return {
+        ...present,
+        projects: present.projects.map((p) =>
+          p.id === curProj.id
+            ? {
+                ...p,
+                updatedAt: new Date().toISOString(),
+                rooms: remaining,
+              }
+            : p
+        ),
+        activeRoomId: needsNewRoom ? remaining[0]?.id || '' : present.activeRoomId,
+      };
+    });
   };
 
   const updateActiveRoom = (patch: Partial<RoomConfig>) => {
-    if (!activeProject || !activeRoom) return;
-    setProjects((prev) =>
-      prev.map((p) => {
-        if (p.id !== activeProject.id) return p;
-        return {
-          ...p,
-          updatedAt: new Date().toISOString(),
-          rooms: p.rooms.map((r) => {
-            if (r.id !== activeRoom.id) return r;
-            let merged: RoomConfig = { ...r, ...patch };
-            const roomH = Math.max(2000, merged.roomHeightMm);
-            const ceilH = Math.min(roomH - 80, Math.max(1800, merged.ceilingHeightMm));
-            merged.roomHeightMm = roomH;
-            merged.ceilingHeightMm = ceilH;
-            merged.plenumHeightMm = Math.max(80, roomH - ceilH);
+    const patchKeys = Object.keys(patch);
+    const shouldCoalesce =
+      patchKeys.length > 0 && patchKeys.every((k) => COALESCEABLE_ROOM_KEYS.has(k));
+    const coalesceKey = shouldCoalesce ? `room-edit:${patchKeys.sort().join(',')}` : null;
 
-            const isManualFramingTouch =
-              'orientation' in patch ||
-              'alignment' in patch ||
-              'hangerTypeId' in patch ||
-              'hangerSpacingMm' in patch ||
-              'stabilityBracingEnabled' in patch ||
-              ('observer' in patch && Object.keys(patch).length === 1);
+    commitMutation((present) => {
+      const { activeProject: curProj, activeRoom: curRoom } = resolveSelection(present);
+      if (!curProj || !curRoom) return null;
+      return {
+        ...present,
+        projects: present.projects.map((p) => {
+          if (p.id !== curProj.id) return p;
+          return {
+            ...p,
+            updatedAt: new Date().toISOString(),
+            rooms: p.rooms.map((r) => {
+              if (r.id !== curRoom.id) return r;
+              let merged: RoomConfig = { ...r, ...patch };
+              const roomH = Math.max(2000, merged.roomHeightMm);
+              const ceilH = Math.min(roomH - 80, Math.max(1800, merged.ceilingHeightMm));
+              merged.roomHeightMm = roomH;
+              merged.ceilingHeightMm = ceilH;
+              merged.plenumHeightMm = Math.max(80, roomH - ceilH);
 
-            if (merged.autoFraming && !isManualFramingTouch) {
-              merged = { ...merged, ...computeAutoFramingPatch(merged) };
-            }
-            return merged;
-          }),
-        };
-      })
-    );
+              const isManualFramingTouch =
+                'orientation' in patch ||
+                'alignment' in patch ||
+                'hangerTypeId' in patch ||
+                'hangerSpacingMm' in patch ||
+                'stabilityBracingEnabled' in patch ||
+                ('observer' in patch && Object.keys(patch).length === 1);
+
+              if (merged.autoFraming && !isManualFramingTouch) {
+                merged = { ...merged, ...computeAutoFramingPatch(merged) };
+              }
+              return merged;
+            }),
+          };
+        }),
+      };
+    }, coalesceKey);
   };
 
   const applyAutoFramingToActiveRoom = () => {
-    if (!activeProject || !activeRoom) return;
-    setProjects((prev) =>
-      prev.map((p) => {
-        if (p.id !== activeProject.id) return p;
-        return {
-          ...p,
-          updatedAt: new Date().toISOString(),
-          rooms: p.rooms.map((r) => {
-            if (r.id !== activeRoom.id) return r;
-            return {
-              ...r,
-              autoFraming: true,
-              ...computeAutoFramingPatch(r),
-            };
-          }),
-        };
-      })
-    );
+    commitMutation((present) => {
+      const { activeProject: curProj, activeRoom: curRoom } = resolveSelection(present);
+      if (!curProj || !curRoom) return null;
+      return {
+        ...present,
+        projects: present.projects.map((p) => {
+          if (p.id !== curProj.id) return p;
+          return {
+            ...p,
+            updatedAt: new Date().toISOString(),
+            rooms: p.rooms.map((r) => {
+              if (r.id !== curRoom.id) return r;
+              return {
+                ...r,
+                autoFraming: true,
+                ...computeAutoFramingPatch(r),
+              };
+            }),
+          };
+        }),
+      };
+    });
   };
 
   const importProjectsJson = (raw: string): { ok: boolean; error?: string } => {
@@ -635,9 +827,11 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         clientContact: p.clientContact || '',
         rooms: Array.isArray(p.rooms) ? p.rooms.map(normalizeRoom) : DEFAULT_PROJECTS[0].rooms,
       }));
-      setProjects(normalized);
-      setActiveProjectId(normalized[0].id);
-      setActiveRoomId(normalized[0].rooms[0]?.id || '');
+      commitMutation(() => ({
+        projects: normalized,
+        activeProjectId: normalized[0].id,
+        activeRoomId: normalized[0].rooms[0]?.id || '',
+      }));
       return { ok: true };
     } catch {
       return { ok: false, error: 'Impossibile leggere il file JSON selezionato.' };
@@ -645,9 +839,11 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const resetDemoData = () => {
-    setProjects(DEFAULT_PROJECTS);
-    setActiveProjectId(DEFAULT_PROJECTS[0].id);
-    setActiveRoomId(DEFAULT_PROJECTS[0].rooms[0].id);
+    commitMutation(() => ({
+      projects: DEFAULT_PROJECTS,
+      activeProjectId: DEFAULT_PROJECTS[0].id,
+      activeRoomId: DEFAULT_PROJECTS[0].rooms[0].id,
+    }));
   };
 
   return (
@@ -658,6 +854,12 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         activeRoom,
         roomResult,
         projectRoomResults,
+        canUndo: history.past.length > 0,
+        canRedo: history.future.length > 0,
+        undoCount: history.past.length,
+        redoCount: history.future.length,
+        undo,
+        redo,
         selectProject,
         selectRoom,
         createProject,

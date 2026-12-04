@@ -31,6 +31,38 @@
   background-size: 24px 24px;
 }
 
+/* 3D startup spin for Struttura60 brand icon (3 seconds) */
+.logo-3d-stage {
+  perspective: 360px;
+}
+
+.logo-3d-cube {
+  position: relative;
+  transform-style: preserve-3d;
+  animation: logo-spin-3d 3s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+@keyframes logo-spin-3d {
+  0% {
+    transform: rotateX(-18deg) rotateY(0deg) scale(1.06);
+  }
+  35% {
+    transform: rotateX(18deg) rotateY(320deg) scale(1.12);
+  }
+  75% {
+    transform: rotateX(-8deg) rotateY(690deg) scale(1.04);
+  }
+  100% {
+    transform: rotateX(0deg) rotateY(720deg) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logo-3d-cube {
+    animation: none;
+  }
+}
+
 @media print {
   @page {
     size: A4 portrait;

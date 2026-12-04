@@ -5,14 +5,18 @@ import {
   Fan,
   Layers,
   Lightbulb,
+  Maximize,
   Maximize2,
+  Minimize,
   Minimize2,
   MousePointer2,
   Move,
   PackagePlus,
   PenTool,
+  Redo2,
   SquareDot,
   Trash2,
+  Undo2,
   User,
   ZoomIn,
   ZoomOut,
@@ -56,6 +60,10 @@ interface CadPlanCanvasProps {
   cadExpanded?: boolean;
   onToggleCadExpand?: () => void;
   onFocusOmino?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
   printMode?: boolean;
 }
 
@@ -211,6 +219,10 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   cadExpanded = false,
   onToggleCadExpand,
   onFocusOmino,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
   printMode = false,
 }) => {
   const clipUid = useId().replace(/:/g, '');
@@ -236,7 +248,10 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   const [drawWallDraft, setDrawWallDraft] = useState<DrawWallDraft | null>(null);
   const [observerDraft, setObserverDraft] = useState<RoomObserver | null>(null);
   const [openingDraft, setOpeningDraft] = useState<WallOpening | null>(null);
+  const [isCadFullscreen, setIsCadFullscreen] = useState<boolean>(false);
 
+  const cadContainerRef = useRef<HTMLDivElement | null>(null);
+  const hadCadNativeFsRef = useRef<boolean>(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<DragSession | null>(null);
   const dragDraftRef = useRef<RoomObstacle | null>(null);
@@ -244,6 +259,48 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   const drawWallDraftRef = useRef<DrawWallDraft | null>(null);
   const observerDraftRef = useRef<RoomObserver | null>(null);
   const openingDraftRef = useRef<WallOpening | null>(null);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const isThisFs = document.fullscreenElement === cadContainerRef.current;
+      if (isThisFs) {
+        hadCadNativeFsRef.current = true;
+      } else if (hadCadNativeFsRef.current) {
+        hadCadNativeFsRef.current = false;
+        setIsCadFullscreen(false);
+      }
+    };
+    const onWinKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isCadFullscreen && !document.fullscreenElement) {
+        setIsCadFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onWinKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onWinKeyDown);
+    };
+  }, [isCadFullscreen]);
+
+  const toggleCadFullscreen = () => {
+    if (isCadFullscreen) {
+      if (document.fullscreenElement === cadContainerRef.current) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      setIsCadFullscreen(false);
+      return;
+    }
+    setIsCadFullscreen(true);
+    try {
+      const p = cadContainerRef.current?.requestFullscreen?.();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    } catch {
+      // Fallback gracefully inside restricted iframes
+    }
+  };
 
   const activeShape = wallDraft?.shape ?? room.shape;
   const Lx = Math.max(600, wallDraft ? wallDraft.lengthMm : room.lengthMm);
@@ -269,7 +326,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   const geomRef = useRef(geom);
   geomRef.current = geom;
 
-  const pad = showDims ? 600 : 180;
+  const pad = showDims ? (activeShape === 'L' ? 660 : 380) : 110;
   const vbMinX = Math.min(0, geom.bounds.minX) - pad;
   const vbMinY = Math.min(0, geom.bounds.minY) - pad;
   const vbWidth = Math.max(Lx, geom.bounds.maxX) - Math.min(0, geom.bounds.minX) + pad * 2;
@@ -1247,6 +1304,8 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     if (targetTag === 'INPUT' || targetTag === 'SELECT' || targetTag === 'TEXTAREA') return;
 
     if (e.key === 'Escape' && activeTool === 'draw-wall') {
+      e.stopPropagation();
+      e.nativeEvent.stopImmediatePropagation();
       setActiveTool('select');
       return;
     }
@@ -2418,14 +2477,19 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
 
   return (
     <div
+      ref={cadContainerRef}
       tabIndex={printMode ? undefined : 0}
       onKeyDown={handleCadKeyDown}
       className={`flex flex-col outline-none ${
-        printMode ? '' : 'bg-white border border-slate-200 rounded-lg overflow-hidden'
+        printMode
+          ? ''
+          : isCadFullscreen
+          ? 'fixed inset-0 z-50 bg-white overflow-hidden'
+          : 'bg-white border border-slate-200 rounded-lg overflow-hidden'
       }`}
     >
       {!printMode && (
-        <div className="border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="border-b border-slate-200 bg-slate-50/70 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-medium text-slate-500 mr-1">Strumento:</span>
             {tools.map((t) => {
@@ -2454,6 +2518,39 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {(onUndo || onRedo) && (
+              <div className="flex items-center gap-1 pr-1 border-r border-slate-200">
+                <button
+                  type="button"
+                  onClick={onUndo}
+                  disabled={!canUndo}
+                  className={`p-1.5 rounded border transition-colors whitespace-nowrap shrink-0 ${
+                    canUndo
+                      ? 'border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-100'
+                      : 'border-slate-200 bg-slate-50 text-slate-300 cursor-not-allowed'
+                  }`}
+                  title="Torna indietro (Ctrl+Z)"
+                  aria-label="Torna indietro"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onRedo}
+                  disabled={!canRedo}
+                  className={`p-1.5 rounded border transition-colors whitespace-nowrap shrink-0 ${
+                    canRedo
+                      ? 'border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-100'
+                      : 'border-slate-200 bg-slate-50 text-slate-300 cursor-not-allowed'
+                  }`}
+                  title="Ripristina modifica (Ctrl+Y)"
+                  aria-label="Ripristina modifica"
+                >
+                  <Redo2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {(canEditObstacles || canEditWalls) && (
               <div className="flex items-center gap-1 text-xs">
                 <span className="text-slate-500">Passo:</span>
@@ -2503,7 +2600,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
               >
                 <Maximize2 className="w-3.5 h-3.5" />
               </button>
-              {onToggleCadExpand && (
+              {onToggleCadExpand && !isCadFullscreen && (
                 <button
                   type="button"
                   onClick={onToggleCadExpand}
@@ -2518,13 +2615,26 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                   <span className="hidden sm:inline">{cadExpanded ? 'Riduci' : 'Espandi'}</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={toggleCadFullscreen}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded border text-xs font-medium transition-colors whitespace-nowrap ${
+                  isCadFullscreen
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+                title={isCadFullscreen ? 'Esci da schermo pieno (Esc)' : 'CAD 2D a schermo pieno'}
+              >
+                {isCadFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{isCadFullscreen ? 'Esci' : 'Schermo Pieno'}</span>
+              </button>
             </div>
           </div>
         </div>
       )}
 
       {!printMode && (
-        <div className="border-b border-slate-200 bg-white px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="border-b border-slate-200 bg-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <Layers className="w-3.5 h-3.5 text-slate-400 mr-1" />
             {[
@@ -2846,10 +2956,12 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
         className={`relative overflow-auto ${
           printMode
             ? 'bg-white border border-slate-300'
+            : isCadFullscreen
+            ? 'cad-grid-bg flex-1 min-h-0'
             : cadExpanded
-            ? 'cad-grid-bg h-[74vh] min-h-[580px]'
-            : 'cad-grid-bg h-[540px] xl:h-[640px]'
-        } flex items-center justify-center p-1.5`}
+            ? 'cad-grid-bg h-[80vh] min-h-[640px]'
+            : 'cad-grid-bg h-[64vh] min-h-[560px] xl:h-[70vh]'
+        } flex items-center justify-center p-1`}
       >
         <svg
           ref={svgRef}
@@ -3076,7 +3188,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                 .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
                 .join(' ');
               return (
-                <g key={`curved-ext-${spec.side}`} className="pointer-events-none">
+                <g key={`curved-ext-${spec.edgeIndex}-${spec.side}`} className="pointer-events-none">
                   <polyline
                     points={arcPts}
                     fill="none"

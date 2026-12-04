@@ -8,7 +8,9 @@ import {
   ChevronUp,
   Eye,
   Layers,
+  Maximize,
   Maximize2,
+  Minimize,
   Minimize2,
   Move,
   RotateCw,
@@ -243,6 +245,9 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
   const [show3DDims, setShow3DDims] = useState<boolean>(true);
   const [autoOrbit, setAutoOrbit] = useState<boolean>(false);
   const [expandedViewport, setExpandedViewport] = useState<boolean>(false);
+  const [is3DFullscreen, setIs3DFullscreen] = useState<boolean>(false);
+  const viewerContainerRef = useRef<HTMLDivElement | null>(null);
+  const had3DNativeFsRef = useRef<boolean>(false);
   const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
   const [selected3DItem, setSelected3DItem] = useState<
@@ -270,6 +275,48 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
     preset: 'perspective',
     seq: 0,
   });
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const isThisFs = document.fullscreenElement === viewerContainerRef.current;
+      if (isThisFs) {
+        had3DNativeFsRef.current = true;
+      } else if (had3DNativeFsRef.current) {
+        had3DNativeFsRef.current = false;
+        setIs3DFullscreen(false);
+      }
+    };
+    const onWinKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && is3DFullscreen && !document.fullscreenElement) {
+        setIs3DFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onWinKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onWinKeyDown);
+    };
+  }, [is3DFullscreen]);
+
+  const toggle3DFullscreen = () => {
+    if (is3DFullscreen) {
+      if (document.fullscreenElement === viewerContainerRef.current) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      setIs3DFullscreen(false);
+      return;
+    }
+    setIs3DFullscreen(true);
+    try {
+      const p = viewerContainerRef.current?.requestFullscreen?.();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    } catch {
+      // Fallback gracefully inside restricted iframes
+    }
+  };
 
   useEffect(() => {
     setSelected3DItem(null);
@@ -398,7 +445,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 480;
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
-    camera.position.set(7.5, 5.2, 7.8);
+    camera.position.set(6.2, 4.4, 6.4);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
@@ -2256,8 +2303,8 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
           break;
         case 'perspective':
         default:
-          _targetPos.set(span * 0.88, roomH + 1.45, span * 0.88);
-          _targetLook.set(0, ceilH * 0.58, 0);
+          _targetPos.set(span * 0.78, roomH + 1.15, span * 0.78);
+          _targetLook.set(0, ceilH * 0.56, 0);
           break;
       }
     }
@@ -2289,10 +2336,10 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
   };
 
   const heightClass = expandedViewport
-    ? 'h-[620px] xl:h-[700px]'
+    ? 'h-[78vh] min-h-[640px]'
     : compactHeight
-    ? 'h-[440px]'
-    : 'h-[500px] xl:h-[580px]';
+    ? 'h-[58vh] min-h-[500px]'
+    : 'h-[68vh] min-h-[580px]';
 
   // Compute all projected dim labels for DOM overlay
   const projectedDimIds: ProjectedLabel[] = useMemo(() => {
@@ -2364,12 +2411,21 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
 
   return (
     <div
+      ref={viewerContainerRef}
       tabIndex={0}
       onKeyDown={handle3DKeyDown}
-      className="bg-white border border-slate-200 rounded-lg overflow-hidden outline-none"
+      className={
+        is3DFullscreen
+          ? 'fixed inset-0 z-50 bg-white flex flex-col overflow-hidden outline-none'
+          : 'bg-white border border-slate-200 rounded-lg overflow-hidden outline-none'
+      }
     >
       {/* Relative 3D Viewport Container */}
-      <div className={`relative w-full ${heightClass} bg-slate-100 select-none`}>
+      <div
+        className={`relative w-full ${
+          is3DFullscreen ? 'flex-1 min-h-0' : heightClass
+        } bg-slate-100 select-none`}
+      >
         <div ref={mountRef} className="w-full h-full" />
 
         {/* Projected 3D Architectural Dimension Labels */}
@@ -2437,7 +2493,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
           ) : null}
         </div>
 
-        {/* Top-right utility buttons (Screenshot + Expand) */}
+        {/* Top-right utility buttons (Screenshot + Expand + Fullscreen) */}
         <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
           <button
             type="button"
@@ -2448,14 +2504,30 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
             <Camera className="w-3.5 h-3.5 text-slate-500" />
             <span className="hidden sm:inline">Foto 3D</span>
           </button>
+          {!is3DFullscreen && (
+            <button
+              type="button"
+              onClick={() => setExpandedViewport((v) => !v)}
+              className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50"
+              title={expandedViewport ? 'Riduci altezza 3D' : 'Espandi vista 3D'}
+              aria-label={expandedViewport ? 'Riduci altezza 3D' : 'Espandi vista 3D'}
+            >
+              {expandedViewport ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setExpandedViewport((v) => !v)}
-            className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50"
-            title={expandedViewport ? 'Riduci altezza 3D' : 'Espandi vista 3D'}
-            aria-label={expandedViewport ? 'Riduci altezza 3D' : 'Espandi vista 3D'}
+            onClick={toggle3DFullscreen}
+            className={`px-2.5 py-1.5 text-xs font-medium rounded border inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              is3DFullscreen
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+            title={is3DFullscreen ? 'Esci da schermo pieno (Esc)' : 'Modello 3D a schermo pieno'}
+            aria-label={is3DFullscreen ? 'Esci da schermo pieno' : 'Modello 3D a schermo pieno'}
           >
-            {expandedViewport ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            {is3DFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{is3DFullscreen ? 'Esci' : 'Schermo Pieno'}</span>
           </button>
         </div>
 
