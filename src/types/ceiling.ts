@@ -47,6 +47,7 @@ export interface FixturePlacement {
   row: number;
   col: number;
   type: FixtureType;
+  independentSuspension?: boolean;
 }
 
 export interface RoomObserver {
@@ -59,6 +60,19 @@ export interface RoomObserver {
 
 export interface PriceOverrides {
   [sku: string]: number;
+}
+
+export interface CompanyProfile {
+  companyName: string;
+  vatNumber: string;
+  address: string;
+  phone: string;
+  email: string;
+  laborPricePerM2: number;
+  discountPercent: number;
+  vatPercent: number;
+  quoteNotes: string;
+  globalPriceList: PriceOverrides;
 }
 
 export interface RoomConfig {
@@ -184,6 +198,7 @@ export interface GridTileCell {
   minCutDimMm: number;
   clipRects: Array<{ x: number; y: number; w: number; h: number }>;
   fixture?: FixtureType;
+  independentSuspension?: boolean;
 }
 
 export interface GridSegment {
@@ -245,6 +260,7 @@ export interface BomItem {
   packsRequired: number;
   unitPrice: number;
   totalPrice: number;
+  mixedUnitPrice?: boolean;
 }
 
 export interface StructuralResult {
@@ -280,6 +296,8 @@ export interface StructuralResult {
   panelWeightKgM2: number;
   gridWeightKgM2: number;
   fixturesTotalKg: number;
+  independentFixtureCount: number;
+  independentLoadKg: number;
   totalLoadKgM2: number;
   totalCeilingWeightKg: number;
   designLoadKgM2: number;

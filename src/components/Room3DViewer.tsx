@@ -1015,6 +1015,16 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
     const bMaxXm = polyXs.length > 0 ? Math.max(...polyXs) / 1000 : Lx;
     const bMinYm = polyYs.length > 0 ? Math.min(...polyYs) / 1000 : 0;
     const bMaxYm = polyYs.length > 0 ? Math.max(...polyYs) / 1000 : Ly;
+    const uMinXm = Math.min(0, bMinXm);
+    const uMaxXm = Math.max(Lx, bMaxXm);
+    const uMinYm = Math.min(0, bMinYm);
+    const uMaxYm = Math.max(Ly, bMaxYm);
+    const roomBoundsMm = {
+      minX: uMinXm * 1000,
+      maxX: uMaxXm * 1000,
+      minY: uMinYm * 1000,
+      maxY: uMaxYm * 1000,
+    };
 
     // 0. Soft Contact Grounding Shadow Plane under slab
     const spanX = Math.max(2, bMaxXm - bMinXm);
@@ -1515,10 +1525,10 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
 
     for (const obs of room.obstacles || []) {
       const isAbbasso = obs.type === 'abbasso';
-      const bMinX = isAbbasso ? bMinXm : 0;
-      const bMaxX = isAbbasso ? bMaxXm : Lx;
-      const bMinZ = isAbbasso ? bMinYm : 0;
-      const bMaxZ = isAbbasso ? bMaxYm : Ly;
+      const bMinX = uMinXm;
+      const bMaxX = uMaxXm;
+      const bMinZ = uMinYm;
+      const bMaxZ = uMaxYm;
 
       const ox = Math.max(bMinX, Math.min(bMaxX, obs.xMm / 1000));
       const oz = Math.max(bMinZ, Math.min(bMaxZ, obs.yMm / 1000));
@@ -1678,7 +1688,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
         }
       } else if (obs.type === 'muro' || obs.type === 'rientranza') {
         if (obs.type === 'muro' && (obs.shape === 'round' || Math.abs(obs.rotationDeg || 0) > 0.5)) {
-          const outlinePts = getCurvedWallOutline(obs, room.lengthMm, room.widthMm, 26);
+          const outlinePts = getCurvedWallOutline(obs, room.lengthMm, room.widthMm, 26, roomBoundsMm);
           if (outlinePts.length >= 3) {
             const wallShape = new THREE.Shape();
             wallShape.moveTo(toX(outlinePts[0].x), -toZ(outlinePts[0].y));
@@ -1969,7 +1979,9 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
       const hasCurvedOuterWall = (result.curvedWallSummaries?.length || 0) > 0;
       const roomLxMm = Math.max(600, room.lengthMm);
       const roomLyMm = Math.max(600, room.widthMm);
-      const curvedBoxes = curvedObsList.map((o) => getObstacleWorldAabb(o, roomLxMm, roomLyMm));
+      const curvedBoxes = curvedObsList.map((o) =>
+        getObstacleWorldAabb(o, roomLxMm, roomLyMm, roomBoundsMm)
+      );
 
       let activePointLights = 0;
 
@@ -2125,7 +2137,11 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
                 if (hasCurvedOuterWall && !isPointInPolygon(mx, my, result.polygon)) {
                   continue;
                 }
-                if (curvedObsList.some((o) => isPointInsideObstacle(o, mx, my, roomLxMm, roomLyMm))) {
+                if (
+                  curvedObsList.some((o) =>
+                    isPointInsideObstacle(o, mx, my, roomLxMm, roomLyMm, roomBoundsMm)
+                  )
+                ) {
                   continue;
                 }
                 const geo = new THREE.BoxGeometry(Math.max(0.015, sw / 1000), 0.016, Math.max(0.015, sh / 1000));
@@ -2275,8 +2291,12 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
 
     if (isOminoMode) {
       const obs = room.observer;
-      const ox = (obs?.xMm ?? room.lengthMm / 2) / 1000 - roomLxM / 2;
-      const oz = (obs?.yMm ?? room.widthMm * 0.65) / 1000 - roomLyM / 2;
+      const polyCenterX =
+        polyXs.length > 0 ? (Math.min(...polyXs) + Math.max(...polyXs)) / 2 : room.lengthMm / 2;
+      const polyCenterY =
+        polyYs.length > 0 ? (Math.min(...polyYs) + Math.max(...polyYs)) / 2 : room.widthMm * 0.65;
+      const ox = (obs?.xMm ?? polyCenterX) / 1000 - roomLxM / 2;
+      const oz = (obs?.yMm ?? polyCenterY) / 1000 - roomLyM / 2;
       const eyeY = Math.min(ceilH - 0.12, Math.max(1.2, (obs?.eyeHeightMm ?? 1680) / 1000));
       const rad = ((obs?.angleDeg ?? 0) * Math.PI) / 180;
       const dirX = Math.sin(rad);

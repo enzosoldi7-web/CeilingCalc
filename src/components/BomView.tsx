@@ -1,14 +1,21 @@
-import React, { useMemo, useState } from 'react';
-import { Calculator, Check, ChevronDown, ChevronUp, Download, RotateCcw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Calculator, Check, ChevronDown, ChevronUp, Download, RotateCcw, Save, Scissors } from 'lucide-react';
+import { PROFILE_PRESETS } from '../engine/catalog';
 import { calcolaComputoDaDimensioni } from '../engine/computoMetrico';
-import { BomItem, Project, RoomConfig, StructuralResult } from '../types/ceiling';
+import { optimizeCeilingCutting } from '../engine/cuttingOptimizer';
+import { BomItem, CompanyProfile, PriceOverrides, Project, RoomConfig, StructuralResult } from '../types/ceiling';
 
 interface BomViewProps {
   project: Project;
   activeRoom: RoomConfig;
   activeResult: StructuralResult;
   projectRoomResults: Array<{ room: RoomConfig; result: StructuralResult }>;
+  companyProfile: CompanyProfile;
   onUpdateRoom: (patch: Partial<RoomConfig>) => void;
+  onSavePricesToGlobalList: (prices: PriceOverrides) => void;
+  onApplyGlobalPricesToRoom: () => void;
+  onApplyGlobalPricesToAll: () => void;
+  onUpdateCompanyProfile: (patch: Partial<CompanyProfile>) => void;
 }
 
 type ScopeMode = 'room' | 'project';
@@ -19,17 +26,38 @@ export const BomView: React.FC<BomViewProps> = ({
   activeRoom,
   activeResult,
   projectRoomResults,
+  companyProfile,
   onUpdateRoom,
+  onSavePricesToGlobalList,
+  onApplyGlobalPricesToRoom,
+  onApplyGlobalPricesToAll,
+  onUpdateCompanyProfile,
 }) => {
   const [scope, setScope] = useState<ScopeMode>('room');
   const [category, setCategory] = useState<CategoryFilter>('Tutti');
   const [showQuickCalc, setShowQuickCalc] = useState(false);
+  const [priceNotice, setPriceNotice] = useState<string | null>(null);
 
   const [quickL, setQuickL] = useState<number>(() => Number((activeRoom.lengthMm / 1000).toFixed(2)));
   const [quickW, setQuickW] = useState<number>(() => Number((activeRoom.widthMm / 1000).toFixed(2)));
   const [quickRoomH, setQuickRoomH] = useState<number>(() => Number((activeRoom.roomHeightMm / 1000).toFixed(2)));
   const [quickCeilH, setQuickCeilH] = useState<number>(() => Number((activeRoom.ceilingHeightMm / 1000).toFixed(2)));
-  const [quickWaste, setQuickWaste] = useState<number>(5);
+  const [quickWaste, setQuickWaste] = useState<number>(activeRoom.wastePercent);
+
+  useEffect(() => {
+    setQuickL(Number((activeRoom.lengthMm / 1000).toFixed(2)));
+    setQuickW(Number((activeRoom.widthMm / 1000).toFixed(2)));
+    setQuickRoomH(Number((activeRoom.roomHeightMm / 1000).toFixed(2)));
+    setQuickCeilH(Number((activeRoom.ceilingHeightMm / 1000).toFixed(2)));
+    setQuickWaste(activeRoom.wastePercent);
+  }, [
+    activeRoom.id,
+    activeRoom.lengthMm,
+    activeRoom.widthMm,
+    activeRoom.roomHeightMm,
+    activeRoom.ceilingHeightMm,
+    activeRoom.wastePercent,
+  ]);
 
   const quickComputo = useMemo(
     () => calcolaComputoDaDimensioni(quickL, quickW, quickRoomH, quickCeilH, quickWaste),
@@ -153,8 +181,11 @@ export const BomView: React.FC<BomViewProps> = ({
         const key = `${item.sku}::${item.description}`;
         const existing = map.get(key);
         if (!existing) {
-          map.set(key, { ...item });
+          map.set(key, { ...item, mixedUnitPrice: false });
         } else {
+          const prevUnit = existing.unitPrice;
+          existing.mixedUnitPrice =
+            Boolean(existing.mixedUnitPrice) || Math.abs(prevUnit - item.unitPrice) > 0.005;
           existing.netQty += item.netQty;
           existing.grossQty += item.grossQty;
           if (item.netPieces !== undefined) {
@@ -167,6 +198,8 @@ export const BomView: React.FC<BomViewProps> = ({
             (existing.grossPieces ?? existing.grossQty) / Math.max(1, existing.packSize)
           );
           existing.totalPrice += item.totalPrice;
+          existing.unitPrice =
+            existing.grossQty > 0 ? existing.totalPrice / existing.grossQty : prevUnit;
         }
       }
     }
@@ -186,6 +219,70 @@ export const BomView: React.FC<BomViewProps> = ({
         : projectRoomResults.reduce((s, r) => s + r.result.areaNetM2, 0),
     [scope, activeResult.areaNetM2, projectRoomResults]
   );
+
+  const cuttingSummary = useMemo(() => {
+    if (scope === 'room') {
+      const mainBarLen = PROFILE_PRESETS[activeRoom.profileSystemId]?.mainLengthMm || 3600;
+      return optimizeCeilingCutting(activeResult, mainBarLen);
+    }
+    let cutCellsCount = 0;
+    let naivePanels = 0;
+    let optimizedPanels = 0;
+    let segmentCount = 0;
+    let netMeters = 0;
+    let barsUsed = 0;
+    let stockMeters = 0;
+    let reusableOffcutsCount = 0;
+    for (const { room, result } of projectRoomResults) {
+      const mainBarLen = PROFILE_PRESETS[room.profileSystemId]?.mainLengthMm || 3600;
+      const opt = optimizeCeilingCutting(result, mainBarLen);
+      cutCellsCount += opt.tiles.cutCellsCount;
+      naivePanels += opt.tiles.naivePanels;
+      optimizedPanels += opt.tiles.optimizedPanels;
+      segmentCount += opt.mainRunners.segmentCount;
+      netMeters += opt.mainRunners.netMeters;
+      barsUsed += opt.mainRunners.barsUsed;
+      stockMeters += opt.mainRunners.stockMeters;
+      reusableOffcutsCount += opt.mainRunners.reusableOffcutsCount;
+    }
+    const recoveredPanels = Math.max(0, cutCellsCount - optimizedPanels);
+    const panelReusePercent = cutCellsCount > 0 ? (recoveredPanels / cutCellsCount) * 100 : 0;
+    const realWastePercent =
+      stockMeters > 0 ? Math.max(0, ((stockMeters - netMeters) / stockMeters) * 100) : 0;
+    return {
+      tiles: { cutCellsCount, naivePanels, optimizedPanels, recoveredPanels, panelReusePercent },
+      mainRunners: {
+        stockBarLengthMm: 3600,
+        segmentCount,
+        netMeters,
+        barsUsed,
+        stockMeters,
+        realWastePercent,
+        reusableOffcutsCount,
+      },
+    };
+  }, [scope, activeResult, activeRoom.profileSystemId, projectRoomResults]);
+
+  const totalCostAllCategories = useMemo(
+    () => aggregatedBom.reduce((s, i) => s + i.totalPrice, 0),
+    [aggregatedBom]
+  );
+
+  const hasGlobalPrices = Object.keys(companyProfile.globalPriceList || {}).length > 0;
+
+  const triggerNotice = (msg: string) => {
+    setPriceNotice(msg);
+    window.setTimeout(() => setPriceNotice(null), 2400);
+  };
+
+  const handleSaveToGlobalList = () => {
+    const prices: PriceOverrides = {};
+    for (const item of activeResult.bom) {
+      prices[item.sku] = item.unitPrice;
+    }
+    onSavePricesToGlobalList({ ...prices, ...activeRoom.priceOverrides });
+    triggerNotice('Listino aziendale salvato');
+  };
 
   const handlePriceChange = (sku: string, valueStr: string) => {
     const val = parseFloat(valueStr);
@@ -231,7 +328,24 @@ export const BomView: React.FC<BomViewProps> = ({
       item.unitPrice.toFixed(2),
       item.totalPrice.toFixed(2),
     ]);
-    const csv = [headers.join(';'), ...rows.map((r) => r.join(';'))].join('\n');
+    const laborTotal = totalArea * (companyProfile.laborPricePerM2 || 0);
+    const grossSubtotal = totalCostAllCategories + laborTotal;
+    const discountAmount = grossSubtotal * ((companyProfile.discountPercent || 0) / 100);
+    const taxableTotal = Math.max(0, grossSubtotal - discountAmount);
+    const vatAmount = taxableTotal * ((companyProfile.vatPercent || 0) / 100);
+    const grandTotal = taxableTotal + vatAmount;
+
+    const summaryRows = [
+      [],
+      ['RIEPILOGO', '', 'Totale Fornitura Materiali (IVA escl.)', '', '', '', '', '', '', '', '', totalCostAllCategories.toFixed(2)],
+      ['RIEPILOGO', '', `Manodopera Posa in Opera (${totalArea.toFixed(2)} m2 x ${companyProfile.laborPricePerM2.toFixed(2)} EUR/m2)`, '', '', '', '', '', '', '', '', laborTotal.toFixed(2)],
+      ['RIEPILOGO', '', `Sconto Applicato (${companyProfile.discountPercent}%)`, '', '', '', '', '', '', '', '', (-discountAmount).toFixed(2)],
+      ['RIEPILOGO', '', 'Imponibile Netto', '', '', '', '', '', '', '', '', taxableTotal.toFixed(2)],
+      ['RIEPILOGO', '', `IVA (${companyProfile.vatPercent}%)`, '', '', '', '', '', '', '', '', vatAmount.toFixed(2)],
+      ['RIEPILOGO', '', 'TOTALE COMPLESSIVO PREVENTIVO', '', '', '', '', '', '', '', '', grandTotal.toFixed(2)],
+    ];
+
+    const csv = '\uFEFF' + [headers.join(';'), ...rows.map((r) => r.join(';')), ...summaryRows.map((r) => r.join(';'))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -548,7 +662,41 @@ export const BomView: React.FC<BomViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {priceNotice && (
+            <span className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">
+              {priceNotice}
+            </span>
+          )}
+          {scope === 'room' && (
+            <button
+              type="button"
+              onClick={handleSaveToGlobalList}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap"
+              title="Salva i prezzi correnti della stanza nel Listino Aziendale riutilizzabile"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Salva in Listino</span>
+            </button>
+          )}
+          {hasGlobalPrices && (
+            <button
+              type="button"
+              onClick={() => {
+                if (scope === 'room') {
+                  onApplyGlobalPricesToRoom();
+                  triggerNotice('Listino applicato alla stanza');
+                } else {
+                  onApplyGlobalPricesToAll();
+                  triggerNotice('Listino applicato a tutta la commessa');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 whitespace-nowrap"
+              title="Applica i prezzi del Listino Aziendale salvato"
+            >
+              <span>{scope === 'room' ? 'Applica Listino' : 'Applica a tutte'}</span>
+            </button>
+          )}
           {scope === 'room' && Object.keys(activeRoom.priceOverrides).length > 0 && (
             <button
               type="button"
@@ -622,6 +770,9 @@ export const BomView: React.FC<BomViewProps> = ({
                     ) : (
                       <span className="font-mono tabular-nums text-xs text-slate-700">
                         {item.unitPrice.toFixed(2)}
+                        {item.mixedUnitPrice ? (
+                          <span className="ml-1 text-[10px] text-amber-700 font-sans">(media)</span>
+                        ) : null}
                       </span>
                     )}
                   </td>
@@ -655,6 +806,152 @@ export const BomView: React.FC<BomViewProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Cutting & Scrap Optimizer Card */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Scissors className="w-4 h-4 text-blue-700" />
+            <h3 className="text-sm font-semibold text-slate-900">
+              Ottimizzazione Tagli e Recupero Sfridi ({scope === 'room' ? activeRoom.code : 'Commessa'})
+            </h3>
+          </div>
+          <span className="text-[11px] text-slate-500">
+            Accoppiamento ritagli 2D (lama 4 mm) + bin-packing lineare FFD barre 3600 mm (lama 3 mm)
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+          <div className="p-3.5 space-y-1">
+            <div className="text-xs font-medium text-slate-600">Recupero Ritagli Pannelli 60×60</div>
+            <div className="font-mono tabular-nums text-sm text-slate-900">
+              <strong className="text-base">{cuttingSummary.tiles.optimizedPanels}</strong> pannelli reali su{' '}
+              <strong>{cuttingSummary.tiles.cutCellsCount}</strong> moduli tagliati
+              {cuttingSummary.tiles.recoveredPanels > 0 && (
+                <span className="ml-2 text-emerald-700 font-semibold">
+                  (risparmio {cuttingSummary.tiles.recoveredPanels} pz · -{cuttingSummary.tiles.panelReusePercent.toFixed(0)}%)
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Verifica geometrica di riutilizzo dello stesso pannello per fasce opposte o ritagli perimetrali speculari.
+            </div>
+          </div>
+
+          <div className="p-3.5 space-y-1">
+            <div className="text-xs font-medium text-slate-600">
+              Taglio Lineare Barre Portanti ({cuttingSummary.mainRunners.stockBarLengthMm} mm)
+            </div>
+            <div className="font-mono tabular-nums text-sm text-slate-900">
+              <strong className="text-base">{cuttingSummary.mainRunners.barsUsed}</strong> barre reali (
+              {cuttingSummary.mainRunners.stockMeters.toFixed(1)} ml) su{' '}
+              <strong>{cuttingSummary.mainRunners.netMeters.toFixed(1)}</strong> ml netti
+            </div>
+            <div className="text-[11px] font-mono tabular-nums text-slate-500">
+              Scarto reale da taglio: <strong>{cuttingSummary.mainRunners.realWastePercent.toFixed(1)}%</strong> · Spezzoni riutilizzabili ≥ 60 cm:{' '}
+              <strong>{cuttingSummary.mainRunners.reusableOffcutsCount}</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Complete Quote Summary (Materials + Labor + Discount + VAT) */}
+      {(() => {
+        const laborTotal = totalArea * (companyProfile.laborPricePerM2 || 0);
+        const grossSubtotal = totalCostAllCategories + laborTotal;
+        const discountAmount = grossSubtotal * ((companyProfile.discountPercent || 0) / 100);
+        const taxableTotal = Math.max(0, grossSubtotal - discountAmount);
+        const vatAmount = taxableTotal * ((companyProfile.vatPercent || 0) / 100);
+        const grandTotal = taxableTotal + vatAmount;
+        return (
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Stima Economica Completa (Materiali + Posa + IVA)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Questi parametri vengono salvati automaticamente nel profilo ditta e inclusi nella Scheda Stampa.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded px-2 py-1">
+                  <span className="text-slate-600">Posa €/m²:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    step={0.5}
+                    value={companyProfile.laborPricePerM2}
+                    onChange={(e) =>
+                      onUpdateCompanyProfile({ laborPricePerM2: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-16 text-right font-mono tabular-nums font-semibold bg-white border border-slate-200 rounded px-1.5 py-0.5"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded px-2 py-1">
+                  <span className="text-slate-600">Sconto %:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={80}
+                    step={1}
+                    value={companyProfile.discountPercent}
+                    onChange={(e) =>
+                      onUpdateCompanyProfile({
+                        discountPercent: Math.max(0, Math.min(80, Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="w-14 text-right font-mono tabular-nums font-semibold bg-white border border-slate-200 rounded px-1.5 py-0.5"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded px-2 py-1">
+                  <span className="text-slate-600">IVA %:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={1}
+                    value={companyProfile.vatPercent}
+                    onChange={(e) =>
+                      onUpdateCompanyProfile({
+                        vatPercent: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="w-14 text-right font-mono tabular-nums font-semibold bg-white border border-slate-200 rounded px-1.5 py-0.5"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-slate-100 text-xs font-mono tabular-nums">
+              <div className="bg-slate-50 border border-slate-200 rounded p-2.5">
+                <div className="font-sans text-[11px] text-slate-500">Materiali</div>
+                <div className="mt-0.5 font-semibold text-slate-900">€ {totalCostAllCategories.toFixed(2)}</div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded p-2.5">
+                <div className="font-sans text-[11px] text-slate-500">
+                  Posa ({totalArea.toFixed(1)} m²)
+                </div>
+                <div className="mt-0.5 font-semibold text-slate-900">€ {laborTotal.toFixed(2)}</div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded p-2.5">
+                <div className="font-sans text-[11px] text-slate-500">
+                  Imponibile {companyProfile.discountPercent > 0 ? `(-${companyProfile.discountPercent}%)` : ''}
+                </div>
+                <div className="mt-0.5 font-semibold text-slate-900">€ {taxableTotal.toFixed(2)}</div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded p-2.5">
+                <div className="font-sans text-[11px] text-slate-500">IVA ({companyProfile.vatPercent}%)</div>
+                <div className="mt-0.5 font-semibold text-slate-900">€ {vatAmount.toFixed(2)}</div>
+              </div>
+              <div className="bg-blue-50 border border-blue-200 rounded p-2.5">
+                <div className="font-sans text-[11px] text-blue-800 font-medium">Totale Preventivo</div>
+                <div className="mt-0.5 text-sm font-bold text-blue-800">€ {grandTotal.toFixed(2)}</div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

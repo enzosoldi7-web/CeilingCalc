@@ -233,4 +233,5 @@ export const DEFAULT_BASE_PRICES: Record<string, number> = {
   'AK-ANG-3000': 4.85,
   'AK-RINF-45': 24.0,
   'AK-VELETTA': 16.5,
+  'AK-SOSP-IND': 5.8,
 };

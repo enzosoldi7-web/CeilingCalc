@@ -1,10 +1,12 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import {
+  Download,
   Eraser,
   Eye,
   Fan,
   Layers,
   Lightbulb,
+  Magnet,
   Maximize,
   Maximize2,
   Minimize,
@@ -14,6 +16,7 @@ import {
   PackagePlus,
   PenTool,
   Redo2,
+  Ruler,
   SquareDot,
   Trash2,
   Undo2,
@@ -22,6 +25,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { FIXTURE_CATALOG, PROFILE_PRESETS } from '../engine/catalog';
+import { generateRoomDxf } from '../engine/dxfExport';
 import { getCurvedWallOutline } from '../engine/obstacleGeometry';
 import {
   buildRoomGeometryFromParams,
@@ -37,6 +41,7 @@ import {
   FixtureType,
   OuterWallSide,
   Point2D,
+  Project,
   RoomConfig,
   RoomObserver,
   RoomObstacle,
@@ -45,6 +50,7 @@ import {
 } from '../types/ceiling';
 
 interface CadPlanCanvasProps {
+  project?: Project;
   room: RoomConfig;
   result: StructuralResult;
   onToggleFixture?: (row: number, col: number, tool: FixtureType | 'erase') => void;
@@ -67,9 +73,23 @@ interface CadPlanCanvasProps {
   printMode?: boolean;
 }
 
-type ToolMode = 'select' | 'draw-wall' | FixtureType | 'erase' | 'delete-obj';
+type ToolMode = 'select' | 'draw-wall' | 'measure' | FixtureType | 'erase' | 'delete-obj';
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 type PerimeterWallEdge = 'north' | 'south' | 'west' | 'east' | 'cut-h' | 'cut-v';
+
+interface MeasureLine {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+interface MeasureSession {
+  kind: 'measure';
+  x1: number;
+  y1: number;
+}
 
 interface ObstacleDragSession {
   kind: 'obstacle';
@@ -179,6 +199,7 @@ type DragSession =
   | ObstacleDragSession
   | WallEndpointDragSession
   | DrawWallSession
+  | MeasureSession
   | WallDragSession
   | VertexDragSession
   | CustomEdgeDragSession
@@ -204,6 +225,7 @@ const MIN_ROOM_MM = 1200;
 const MAX_ROOM_MM = 30000;
 
 export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
+  project,
   room,
   result,
   onToggleFixture,
@@ -230,6 +252,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
 
   const [activeTool, setActiveTool] = useState<ToolMode>('plafoniera');
   const [snapMm, setSnapMm] = useState<number>(10);
+  const [magnetSnap, setMagnetSnap] = useState<boolean>(true);
   const [zoom, setZoom] = useState<number>(1);
   const [showTiles, setShowTiles] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
@@ -246,6 +269,9 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   const [dragDraft, setDragDraft] = useState<RoomObstacle | null>(null);
   const [wallDraft, setWallDraft] = useState<WallDragDraft | null>(null);
   const [drawWallDraft, setDrawWallDraft] = useState<DrawWallDraft | null>(null);
+  const [measureDraft, setMeasureDraft] = useState<MeasureLine | null>(null);
+  const [measurements, setMeasurements] = useState<MeasureLine[]>([]);
+  const [magnetPoint, setMagnetPoint] = useState<Point2D | null>(null);
   const [observerDraft, setObserverDraft] = useState<RoomObserver | null>(null);
   const [openingDraft, setOpeningDraft] = useState<WallOpening | null>(null);
   const [isCadFullscreen, setIsCadFullscreen] = useState<boolean>(false);
@@ -257,6 +283,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   const dragDraftRef = useRef<RoomObstacle | null>(null);
   const wallDraftRef = useRef<WallDragDraft | null>(null);
   const drawWallDraftRef = useRef<DrawWallDraft | null>(null);
+  const measureDraftRef = useRef<MeasureLine | null>(null);
   const observerDraftRef = useRef<RoomObserver | null>(null);
   const openingDraftRef = useRef<WallOpening | null>(null);
 
@@ -359,6 +386,46 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     return Math.round(val / step) * step;
   };
 
+  const snapWithMagnet = (
+    rawX: number,
+    rawY: number,
+    step: number,
+    disableMagnet = false
+  ): { x: number; y: number; snapped: Point2D | null } => {
+    if (magnetSnap && !disableMagnet) {
+      const candidates: Point2D[] = [];
+      for (const spec of geomRef.current.wallSpecs) {
+        candidates.push(spec.a, {
+          x: (spec.a.x + spec.b.x) / 2,
+          y: (spec.a.y + spec.b.y) / 2,
+        });
+      }
+      for (const obs of obstacles) {
+        candidates.push(
+          { x: obs.xMm, y: obs.yMm },
+          { x: obs.xMm + obs.widthMm, y: obs.yMm },
+          { x: obs.xMm, y: obs.yMm + obs.depthMm },
+          { x: obs.xMm + obs.widthMm, y: obs.yMm + obs.depthMm }
+        );
+      }
+      let best: Point2D | null = null;
+      let bestDist = 140;
+      for (const c of candidates) {
+        const d = Math.hypot(rawX - c.x, rawY - c.y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { x: Math.round(c.x), y: Math.round(c.y) };
+        }
+      }
+      if (best) return { x: best.x, y: best.y, snapped: best };
+    }
+    return { x: snapValue(rawX, step), y: snapValue(rawY, step), snapped: null };
+  };
+
+  useEffect(() => {
+    setMeasurements([]);
+  }, [room.id]);
+
   useEffect(() => {
     if (!canEditObstacles && !canEditWalls) return;
 
@@ -370,9 +437,32 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
 
       const step = e.altKey ? 1 : snapMm;
 
+      if (session.kind === 'measure') {
+        const mag = snapWithMagnet(pt.x, pt.y, step, e.altKey);
+        let mx2 = mag.x;
+        let my2 = mag.y;
+        if (e.shiftKey) {
+          if (Math.abs(pt.x - session.x1) >= Math.abs(pt.y - session.y1)) my2 = session.y1;
+          else mx2 = session.x1;
+        }
+        setMagnetPoint(mag.snapped);
+        const nextM: MeasureLine = {
+          id: 'draft',
+          x1: session.x1,
+          y1: session.y1,
+          x2: mx2,
+          y2: my2,
+        };
+        measureDraftRef.current = nextM;
+        setMeasureDraft(nextM);
+        return;
+      }
+
       if (session.kind === 'draw-wall') {
-        let tx = snapValue(pt.x, step);
-        let ty = snapValue(pt.y, step);
+        const mag = snapWithMagnet(pt.x, pt.y, step, e.altKey);
+        let tx = mag.x;
+        let ty = mag.y;
+        setMagnetPoint(mag.snapped);
         if (e.shiftKey) {
           const rdx = pt.x - session.x1;
           const rdy = pt.y - session.y1;
@@ -399,8 +489,10 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       if (session.kind === 'wall-endpoint') {
         const sourceObs = obstacles.find((o) => o.id === session.obsId);
         if (!sourceObs) return;
-        let px = snapValue(pt.x, step);
-        let py = snapValue(pt.y, step);
+        const mag = snapWithMagnet(pt.x, pt.y, step, e.altKey);
+        let px = mag.x;
+        let py = mag.y;
+        setMagnetPoint(mag.snapped);
         if (e.shiftKey) {
           const rdx = px - session.fixedX;
           const rdy = py - session.fixedY;
@@ -699,15 +791,14 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
         return;
       }
 
-      // Obstacle move / resize / rotate
+      // Obstacle move / resize / rotate (respecting full polygon bounds for custom shapes)
       const { origX, origY, origW, origD, origRotDeg, mode, isRoundLock } = session;
       const sourceObs = obstacles.find((o) => o.id === session.obsId);
       if (!sourceObs) return;
-      const isAbbassoOrMuro = sourceObs.type === 'abbasso' || sourceObs.type === 'muro';
-      const bMinX = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minX)) : 0;
-      const bMaxX = isAbbassoOrMuro ? Math.round(Math.max(room.lengthMm, geom.bounds.maxX)) : Math.max(600, room.lengthMm);
-      const bMinY = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minY)) : 0;
-      const bMaxY = isAbbassoOrMuro ? Math.round(Math.max(room.widthMm, geom.bounds.maxY)) : Math.max(600, room.widthMm);
+      const bMinX = Math.round(Math.min(0, geomRef.current.bounds.minX));
+      const bMaxX = Math.round(Math.max(Lx, geomRef.current.bounds.maxX));
+      const bMinY = Math.round(Math.min(0, geomRef.current.bounds.minY));
+      const bMaxY = Math.round(Math.max(Ly, geomRef.current.bounds.maxY));
 
       if (mode === 'rotate') {
         const cx = origX + origW / 2;
@@ -807,19 +898,34 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       const obsDraft = dragDraftRef.current;
       const wDraft = wallDraftRef.current;
       const dwDraft = drawWallDraftRef.current;
+      const mDraft = measureDraftRef.current;
       const ominoDraft = observerDraftRef.current;
       const opDraft = openingDraftRef.current;
       dragRef.current = null;
       dragDraftRef.current = null;
       wallDraftRef.current = null;
       drawWallDraftRef.current = null;
+      measureDraftRef.current = null;
       observerDraftRef.current = null;
       openingDraftRef.current = null;
       setDragDraft(null);
       setWallDraft(null);
       setDrawWallDraft(null);
+      setMeasureDraft(null);
+      setMagnetPoint(null);
       setObserverDraft(null);
       setOpeningDraft(null);
+
+      if (session?.kind === 'measure' && mDraft) {
+        const mLen = Math.hypot(mDraft.x2 - mDraft.x1, mDraft.y2 - mDraft.y1);
+        if (mLen >= 60) {
+          setMeasurements((prev) => [
+            ...prev.slice(-7),
+            { ...mDraft, id: `m-${Date.now()}` },
+          ]);
+        }
+        return;
+      }
 
       if (session?.kind === 'draw-wall' && dwDraft && onUpdateRoom) {
         const dxW = dwDraft.x2 - dwDraft.x1;
@@ -968,11 +1074,10 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     const pt = getSvgCoords(e.clientX, e.clientY);
     if (!pt) return;
 
-    const isAbbassoOrMuro = obs.type === 'abbasso' || obs.type === 'muro';
-    const bMinX = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minX)) : 0;
-    const bMaxX = isAbbassoOrMuro ? Math.round(Math.max(Lx, geom.bounds.maxX)) : Lx;
-    const bMinY = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minY)) : 0;
-    const bMaxY = isAbbassoOrMuro ? Math.round(Math.max(Ly, geom.bounds.maxY)) : Ly;
+    const bMinX = Math.round(Math.min(0, geom.bounds.minX));
+    const bMaxX = Math.round(Math.max(Lx, geom.bounds.maxX));
+    const bMinY = Math.round(Math.min(0, geom.bounds.minY));
+    const bMaxY = Math.round(Math.max(Ly, geom.bounds.maxY));
 
     const clampedX = Math.max(bMinX, Math.min(bMaxX - MIN_OBS_MM, obs.xMm));
     const clampedY = Math.max(bMinY, Math.min(bMaxY - MIN_OBS_MM, obs.yMm));
@@ -1288,7 +1393,8 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       !onToggleFixture ||
       !isFull ||
       activeTool === 'select' ||
-      activeTool === 'draw-wall'
+      activeTool === 'draw-wall' ||
+      activeTool === 'measure'
     )
       return;
     if (activeTool === 'delete-obj') {
@@ -1303,7 +1409,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     const targetTag = (e.target as HTMLElement | null)?.tagName;
     if (targetTag === 'INPUT' || targetTag === 'SELECT' || targetTag === 'TEXTAREA') return;
 
-    if (e.key === 'Escape' && activeTool === 'draw-wall') {
+    if (e.key === 'Escape' && (activeTool === 'draw-wall' || activeTool === 'measure')) {
       e.stopPropagation();
       e.nativeEvent.stopImmediatePropagation();
       setActiveTool('select');
@@ -1358,16 +1464,39 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     else if (e.key === 'ArrowDown') dy = step;
     else return;
 
-    const isAbbassoOrMuro = obs.type === 'abbasso' || obs.type === 'muro';
-    const bMinX = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minX)) : 0;
-    const bMaxX = isAbbassoOrMuro ? Math.round(Math.max(Lx, geom.bounds.maxX)) : Lx;
-    const bMinY = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minY)) : 0;
-    const bMaxY = isAbbassoOrMuro ? Math.round(Math.max(Ly, geom.bounds.maxY)) : Ly;
+    const bMinX = Math.round(Math.min(0, geom.bounds.minX));
+    const bMaxX = Math.round(Math.max(Lx, geom.bounds.maxX));
+    const bMinY = Math.round(Math.min(0, geom.bounds.minY));
+    const bMaxY = Math.round(Math.max(Ly, geom.bounds.maxY));
 
     e.preventDefault();
     const nextX = Math.max(bMinX, Math.min(bMaxX - obs.widthMm, obs.xMm + dx));
     const nextY = Math.max(bMinY, Math.min(bMaxY - obs.depthMm, obs.yMm + dy));
     onUpdateObstacle(obs.id, { xMm: Math.round(nextX), yMm: Math.round(nextY) });
+  };
+
+  const handleExportDxf = () => {
+    const safeProject: Project = project || {
+      id: 'export',
+      code: 'COM',
+      name: 'Commessa',
+      client: '',
+      clientAddress: '',
+      clientContact: '',
+      location: '',
+      designer: '',
+      notes: '',
+      updatedAt: new Date().toISOString(),
+      rooms: [room],
+    };
+    const dxfContent = generateRoomDxf(safeProject, room, result);
+    const blob = new Blob([dxfContent], { type: 'application/dxf' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Struttura60_${room.code.replace(/[^a-zA-Z0-9_-]/g, '_')}.dxf`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const tools: Array<{ id: ToolMode; label: string; icon: React.ReactNode }> = [
@@ -1389,6 +1518,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           },
         ]
       : []),
+    { id: 'measure', label: 'Righello', icon: <Ruler className="w-3.5 h-3.5" /> },
     { id: 'plafoniera', label: 'Plafoniera LED', icon: <Lightbulb className="w-3.5 h-3.5" /> },
     { id: 'diffusore', label: 'Diffusore HVAC', icon: <Fan className="w-3.5 h-3.5" /> },
     { id: 'botola', label: 'Botola', icon: <SquareDot className="w-3.5 h-3.5" /> },
@@ -1432,11 +1562,10 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   };
 
   const getObstacleBounds = (obs: RoomObstacle) => {
-    const isAbbassoOrMuro = obs.type === 'abbasso' || obs.type === 'muro';
-    const bMinX = isAbbassoOrMuro ? Math.min(0, geom.bounds.minX) : 0;
-    const bMaxX = isAbbassoOrMuro ? Math.max(Lx, geom.bounds.maxX) : Lx;
-    const bMinY = isAbbassoOrMuro ? Math.min(0, geom.bounds.minY) : 0;
-    const bMaxY = isAbbassoOrMuro ? Math.max(Ly, geom.bounds.maxY) : Ly;
+    const bMinX = Math.min(0, geom.bounds.minX);
+    const bMaxX = Math.max(Lx, geom.bounds.maxX);
+    const bMinY = Math.min(0, geom.bounds.minY);
+    const bMaxY = Math.max(Ly, geom.bounds.maxY);
     const rawX = wallDraft ? obs.xMm + wallDraft.shiftObsX : obs.xMm;
     const rawY = wallDraft ? obs.yMm + wallDraft.shiftObsY : obs.yMm;
     const x = Math.max(bMinX, Math.min(bMaxX, rawX));
@@ -1595,7 +1724,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     }
 
     if (obs.type === 'muro') {
-      const outlinePts = getCurvedWallOutline(obs, Lx, Ly, 32);
+      const outlinePts = getCurvedWallOutline(obs, Lx, Ly, 32, geom.bounds);
       const ptsAttr = outlinePts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
       const cx = x + w / 2;
       const cy = obs.shape === 'round' ? y + d * 0.35 : y + d / 2;
@@ -2552,7 +2681,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
             )}
 
             {(canEditObstacles || canEditWalls) && (
-              <div className="flex items-center gap-1 text-xs">
+              <div className="flex items-center gap-1.5 text-xs">
                 <span className="text-slate-500">Passo:</span>
                 <select
                   value={snapMm}
@@ -2566,8 +2695,42 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                   <option value={100}>100 mm</option>
                   <option value={600}>Modulo 600 mm</option>
                 </select>
+                <button
+                  type="button"
+                  onClick={() => setMagnetSnap((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs font-medium transition-colors whitespace-nowrap ${
+                    magnetSnap
+                      ? 'bg-cyan-700 text-white border-cyan-700'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                  title="Aggancio magnetico a vertici muri e spigoli"
+                >
+                  <Magnet className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">Magnetico</span>
+                </button>
               </div>
             )}
+
+            {measurements.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setMeasurements([])}
+                className="px-2 py-1 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 whitespace-nowrap"
+                title="Cancella tutte le misure del righello"
+              >
+                Pulisci Quote ({measurements.length})
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleExportDxf}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 text-xs font-medium whitespace-nowrap"
+              title="Scarica pianta 2D in formato AutoCAD DXF (layer separati)"
+            >
+              <Download className="w-3.5 h-3.5 text-blue-700" />
+              <span>DXF</span>
+            </button>
 
             <div className="flex items-center gap-1">
               <button
@@ -2696,6 +2859,31 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                 !printMode && selectedOpeningId
                   ? openings.find((o) => o.id === selectedOpeningId) || null
                   : null;
+              if (activeTool === 'measure') {
+                if (measureDraft) {
+                  const mdx = measureDraft.x2 - measureDraft.x1;
+                  const mdy = measureDraft.y2 - measureDraft.y1;
+                  const mLen = Math.hypot(mdx, mdy);
+                  const mAng = Math.round((Math.atan2(mdy, mdx) * 180) / Math.PI);
+                  return (
+                    <span className="inline-flex items-center gap-1.5 text-amber-700 font-semibold">
+                      <Ruler className="w-3.5 h-3.5" />
+                      <span>
+                        Misura: {Math.round(mLen)} mm ({(mLen / 1000).toFixed(2)} m) · ΔX{' '}
+                        {Math.round(Math.abs(mdx))} · ΔY {Math.round(Math.abs(mdy))} · {mAng}°
+                      </span>
+                    </span>
+                  );
+                }
+                return (
+                  <span className="inline-flex items-center gap-1.5 text-amber-700 font-medium">
+                    <Ruler className="w-3.5 h-3.5" />
+                    <span>
+                      Trascina da punto a punto per quotare liberamente · Shift ortogonale · Esc per selezione
+                    </span>
+                  </span>
+                );
+              }
               if (activeTool === 'draw-wall') {
                 if (drawWallDraft) {
                   const dwLen = Math.round(
@@ -2968,12 +3156,26 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           viewBox={`${vbMinX} ${vbMinY} ${vbWidth} ${vbHeight}`}
           onPointerDown={(e) => {
             if (printMode) return;
+            if (activeTool === 'measure') {
+              const pt = getSvgCoords(e.clientX, e.clientY);
+              if (!pt) return;
+              const step = e.altKey ? 1 : snapMm;
+              const mag = snapWithMagnet(pt.x, pt.y, step, e.altKey);
+              setMagnetPoint(mag.snapped);
+              dragRef.current = { kind: 'measure', x1: mag.x, y1: mag.y };
+              const draft: MeasureLine = { id: 'draft', x1: mag.x, y1: mag.y, x2: mag.x, y2: mag.y };
+              measureDraftRef.current = draft;
+              setMeasureDraft(draft);
+              return;
+            }
             if (activeTool === 'draw-wall' && canEditWalls) {
               const pt = getSvgCoords(e.clientX, e.clientY);
               if (!pt) return;
               const step = e.altKey ? 1 : snapMm;
-              const sx = snapValue(pt.x, step);
-              const sy = snapValue(pt.y, step);
+              const mag = snapWithMagnet(pt.x, pt.y, step, e.altKey);
+              const sx = mag.x;
+              const sy = mag.y;
+              setMagnetPoint(mag.snapped);
               onSelectObstacle?.(null);
               onSelectOpening?.(null);
               setSelectedVertexIdx(null);
@@ -2995,9 +3197,17 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                   height: `${Math.round(zoom * 100)}%`,
                   minWidth: '100%',
                   minHeight: '100%',
-                  cursor: activeTool === 'draw-wall' ? 'crosshair' : undefined,
+                  cursor:
+                    activeTool === 'draw-wall' || activeTool === 'measure'
+                      ? 'crosshair'
+                      : undefined,
                   touchAction:
-                    dragDraft || wallDraft || drawWallDraft || observerDraft || openingDraft
+                    dragDraft ||
+                    wallDraft ||
+                    drawWallDraft ||
+                    measureDraft ||
+                    observerDraft ||
+                    openingDraft
                       ? 'none'
                       : 'auto',
                 }
@@ -3112,6 +3322,29 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                       >
                         {fixture.shortLabel}
                       </text>
+                      {cell.independentSuspension && (
+                        <g>
+                          <rect
+                            x={cell.xMm + 345}
+                            y={cell.yMm + 78}
+                            width={175}
+                            height={84}
+                            rx={10}
+                            fill="#DC2626"
+                          />
+                          <text
+                            x={cell.xMm + 432}
+                            y={cell.yMm + 138}
+                            textAnchor="middle"
+                            fontSize={58}
+                            fontWeight={700}
+                            fontFamily="JetBrains Mono, monospace"
+                            fill="#FFFFFF"
+                          >
+                            IND
+                          </text>
+                        </g>
+                      )}
                     </g>
                   )}
                 </g>
@@ -3613,6 +3846,66 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                 </g>
               );
             })()}
+
+          {/* Free Ruler Measurements Overlay */}
+          {!printMode &&
+            [...measurements, ...(measureDraft ? [measureDraft] : [])].map((m) => {
+              const dist = Math.hypot(m.x2 - m.x1, m.y2 - m.y1);
+              if (dist < 10) return null;
+              const mx = (m.x1 + m.x2) / 2;
+              const my = (m.y1 + m.y2) / 2;
+              return (
+                <g key={m.id} className="pointer-events-none">
+                  <line
+                    x1={m.x1}
+                    y1={m.y1}
+                    x2={m.x2}
+                    y2={m.y2}
+                    stroke="#D97706"
+                    strokeWidth={24}
+                    strokeDasharray="48 24"
+                  />
+                  <circle cx={m.x1} cy={m.y1} r={44} fill="#D97706" stroke="#FFFFFF" strokeWidth={14} />
+                  <circle cx={m.x2} cy={m.y2} r={44} fill="#D97706" stroke="#FFFFFF" strokeWidth={14} />
+                  <rect
+                    x={mx - 390}
+                    y={my - 95}
+                    width={780}
+                    height={165}
+                    rx={14}
+                    fill="#FFFBEB"
+                    stroke="#D97706"
+                    strokeWidth={14}
+                  />
+                  <text
+                    x={mx}
+                    y={my + 16}
+                    textAnchor="middle"
+                    fontSize={100}
+                    fontWeight={700}
+                    fontFamily="JetBrains Mono, monospace"
+                    fill="#92400E"
+                  >
+                    {Math.round(dist)} mm ({(dist / 1000).toFixed(2)} m)
+                  </text>
+                </g>
+              );
+            })}
+
+          {/* Magnetic Snap Target Ring */}
+          {!printMode && magnetPoint && (
+            <g className="pointer-events-none">
+              <circle
+                cx={magnetPoint.x}
+                cy={magnetPoint.y}
+                r={92}
+                fill="none"
+                stroke="#0891B2"
+                strokeWidth={22}
+              />
+              <circle cx={magnetPoint.x} cy={magnetPoint.y} r={28} fill="#0891B2" />
+            </g>
+          )}
 
           {/* Architectural Dimensions on ALL Sides */}
           {renderAllSideDimensions()}

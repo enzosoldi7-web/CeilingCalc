@@ -39,6 +39,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
     duplicateRoom,
     deleteRoom,
     importProjectsJson,
+    exportBackupPayload,
     resetDemoData,
   } = useProjects();
 
@@ -60,7 +61,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   });
 
   const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify(projects, null, 2)], { type: 'application/json' });
+    const blob = new Blob([exportBackupPayload()], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

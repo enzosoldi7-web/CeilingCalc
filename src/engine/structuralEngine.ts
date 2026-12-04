@@ -192,10 +192,10 @@ function clampObstacleBox(
   Ly: number,
   bounds?: { minX: number; maxX: number; minY: number; maxY: number }
 ): RectBox | null {
-  const bMinX = bounds ? bounds.minX : 0;
-  const bMaxX = bounds ? bounds.maxX : Lx;
-  const bMinY = bounds ? bounds.minY : 0;
-  const bMaxY = bounds ? bounds.maxY : Ly;
+  const bMinX = bounds ? Math.min(0, bounds.minX) : 0;
+  const bMaxX = bounds ? Math.max(Lx, bounds.maxX) : Lx;
+  const bMinY = bounds ? Math.min(0, bounds.minY) : 0;
+  const bMaxY = bounds ? Math.max(Ly, bounds.maxY) : Ly;
   const x1 = Math.max(bMinX, Math.min(bMaxX, obs.xMm));
   const y1 = Math.max(bMinY, Math.min(bMaxY, obs.yMm));
   const x2 = Math.min(bMaxX, x1 + Math.max(40, obs.widthMm));
@@ -314,7 +314,8 @@ function clipHorizontalLine(
   curvedObs: RoomObstacle[] = [],
   Lx = 0,
   Ly = 0,
-  roomPolygon?: Point2D[]
+  roomPolygon?: Point2D[],
+  bounds?: { minX: number; maxX: number; minY: number; maxY: number }
 ): Array<[number, number]> {
   const intervals: Array<[number, number]> = [];
   for (const r of rects) {
@@ -330,7 +331,7 @@ function clipHorizontalLine(
     current = intersectIntervalLists(current, polyIntervals);
   }
   if (curvedObs.length === 0 || current.length === 0) return current;
-  return clipIntervalsAgainstCurvedObstacles(current, true, y, curvedObs, Lx, Ly);
+  return clipIntervalsAgainstCurvedObstacles(current, true, y, curvedObs, Lx, Ly, bounds);
 }
 
 function clipVerticalLine(
@@ -341,7 +342,8 @@ function clipVerticalLine(
   curvedObs: RoomObstacle[] = [],
   Lx = 0,
   Ly = 0,
-  roomPolygon?: Point2D[]
+  roomPolygon?: Point2D[],
+  bounds?: { minX: number; maxX: number; minY: number; maxY: number }
 ): Array<[number, number]> {
   const intervals: Array<[number, number]> = [];
   for (const r of rects) {
@@ -357,7 +359,7 @@ function clipVerticalLine(
     current = intersectIntervalLists(current, polyIntervals);
   }
   if (curvedObs.length === 0 || current.length === 0) return current;
-  return clipIntervalsAgainstCurvedObstacles(current, false, x, curvedObs, Lx, Ly);
+  return clipIntervalsAgainstCurvedObstacles(current, false, x, curvedObs, Lx, Ly, bounds);
 }
 
 function isPointInsideRects(x: number, y: number, rects: RectBox[], margin = 5): boolean {
@@ -369,7 +371,8 @@ function measureCurvedObstaclesInBoxes(
   activeBoxes: RectBox[],
   Lx: number,
   Ly: number,
-  roomPolygon?: Point2D[]
+  roomPolygon?: Point2D[],
+  bounds?: { minX: number; maxX: number; minY: number; maxY: number }
 ): { areaMm2: number; perimeterMm: number } {
   if (curvedObs.length === 0 || activeBoxes.length === 0) {
     return { areaMm2: 0, perimeterMm: 0 };
@@ -378,11 +381,16 @@ function measureCurvedObstaclesInBoxes(
   let areaMm2 = 0;
   let perimeterMm = 0;
 
-  const aabbs = curvedObs.map((o) => getObstacleWorldAabb(o, Lx, Ly));
-  const minX = Math.max(0, Math.min(...aabbs.map((b) => b.x1)));
-  const maxX = Math.min(Lx, Math.max(...aabbs.map((b) => b.x2)));
-  const minY = Math.max(0, Math.min(...aabbs.map((b) => b.y1)));
-  const maxY = Math.min(Ly, Math.max(...aabbs.map((b) => b.y2)));
+  const boxMinX = Math.min(...activeBoxes.map((b) => b.x1));
+  const boxMaxX = Math.max(...activeBoxes.map((b) => b.x2));
+  const boxMinY = Math.min(...activeBoxes.map((b) => b.y1));
+  const boxMaxY = Math.max(...activeBoxes.map((b) => b.y2));
+
+  const aabbs = curvedObs.map((o) => getObstacleWorldAabb(o, Lx, Ly, bounds));
+  const minX = Math.max(boxMinX, Math.min(...aabbs.map((b) => b.x1)));
+  const maxX = Math.min(boxMaxX, Math.max(...aabbs.map((b) => b.x2)));
+  const minY = Math.max(boxMinY, Math.min(...aabbs.map((b) => b.y1)));
+  const maxY = Math.min(boxMaxY, Math.max(...aabbs.map((b) => b.y2)));
 
   const step = 20;
   const cols = Math.max(1, Math.ceil((maxX - minX) / step));
@@ -398,7 +406,7 @@ function measureCurvedObstaclesInBoxes(
         const py = minY + (j + 0.5) * dy;
         if (!isPointInsideRects(px, py, activeBoxes, 0)) continue;
         if (roomPolygon && !isPointInPolygon(px, py, roomPolygon)) continue;
-        if (curvedObs.some((obs) => isPointInsideObstacle(obs, px, py, Lx, Ly))) {
+        if (curvedObs.some((obs) => isPointInsideObstacle(obs, px, py, Lx, Ly, bounds))) {
           areaMm2 += cellArea;
         }
       }
@@ -406,10 +414,10 @@ function measureCurvedObstaclesInBoxes(
   }
 
   for (const obs of curvedObs) {
-    const aabb = getObstacleWorldAabb(obs, Lx, Ly);
+    const aabb = getObstacleWorldAabb(obs, Lx, Ly, bounds);
     const hasOverlap = activeBoxes.some((b) => intersectRect(b, aabb) !== null);
     if (hasOverlap) {
-      perimeterMm += estimateCurvedObstaclePerimeterMm(obs, Lx, Ly);
+      perimeterMm += estimateCurvedObstaclePerimeterMm(obs, Lx, Ly, bounds);
     }
   }
 
@@ -514,7 +522,8 @@ function getCellCurveVisibilityRatio(
   clipRects: Array<{ x: number; y: number; w: number; h: number }>,
   curvedObs: RoomObstacle[],
   Lx: number,
-  Ly: number
+  Ly: number,
+  bounds?: { minX: number; maxX: number; minY: number; maxY: number }
 ): number {
   if (curvedObs.length === 0 || clipRects.length === 0) return 1;
   let totalArea = 0;
@@ -529,7 +538,7 @@ function getCellCurveVisibilityRatio(
       const px = cr.x + ((ix + 0.5) / n) * cr.w;
       for (let iy = 0; iy < n; iy++) {
         const py = cr.y + ((iy + 0.5) / n) * cr.h;
-        if (!curvedObs.some((obs) => isPointInsideObstacle(obs, px, py, Lx, Ly))) {
+        if (!curvedObs.some((obs) => isPointInsideObstacle(obs, px, py, Lx, Ly, bounds))) {
           freePts++;
         }
       }
@@ -573,7 +582,7 @@ function evaluateAlignmentScore(
   const colEnd = Math.ceil((bounds.maxX - originX) / MODULE_MM);
   const rowStart = Math.floor((bounds.minY - originY) / MODULE_MM);
   const rowEnd = Math.ceil((bounds.maxY - originY) / MODULE_MM);
-  const curvedAabbs = curvedBlockingObs.map((o) => getObstacleWorldAabb(o, Lx, Ly));
+  const curvedAabbs = curvedBlockingObs.map((o) => getObstacleWorldAabb(o, Lx, Ly, bounds));
 
   let minDim = MODULE_MM;
   let fullCount = 0;
@@ -612,7 +621,7 @@ function evaluateAlignmentScore(
         curvedBlockingObs.length > 0 &&
         curvedAabbs.some((ab) => intersectRect(cellBox, ab) !== null)
       ) {
-        const curveVis = getCellCurveVisibilityRatio(clipRects, curvedBlockingObs, Lx, Ly);
+        const curveVis = getCellCurveVisibilityRatio(clipRects, curvedBlockingObs, Lx, Ly, bounds);
         ratio *= curveVis;
         if (ratio < 0.015) continue;
         if (curveVis < 0.985) {
@@ -646,7 +655,7 @@ function getBlockingAndDropObstacles(
   const dropSpecs: Array<{ obs: RoomObstacle; box: RectBox; dropCeilH: number }> = [];
 
   for (const obs of room.obstacles || []) {
-    const box = clampObstacleBox(obs, Lx, Ly, obs.type === 'abbasso' ? bounds : undefined);
+    const box = clampObstacleBox(obs, Lx, Ly, bounds);
     if (!box) continue;
 
     if (obs.type === 'abbasso') {
@@ -787,7 +796,14 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     if (clipped.length === 0) continue;
 
     const metrics = measureBoxesRegion(clipped);
-    const curvedInDrop = measureCurvedObstaclesInBoxes(curvedBlockingObs, clipped, Lx, Ly, polyForClip);
+    const curvedInDrop = measureCurvedObstaclesInBoxes(
+      curvedBlockingObs,
+      clipped,
+      Lx,
+      Ly,
+      polyForClip,
+      geom.bounds
+    );
     let dropZoneAreaMm2 = metrics.areaMm2;
     if (usePolyClip) {
       const clippedGross = measureBlockedBoxesInsidePolygon(clipped, polygon);
@@ -840,7 +856,14 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     activePerimMm = Math.max(0, outerPerimMm + blockedPoly.perimeterDeltaMm);
   }
 
-  const curvedMetrics = measureCurvedObstaclesInBoxes(curvedBlockingObs, roomActiveBoxes, Lx, Ly, polyForClip);
+  const curvedMetrics = measureCurvedObstaclesInBoxes(
+    curvedBlockingObs,
+    roomActiveBoxes,
+    Lx,
+    Ly,
+    polyForClip,
+    geom.bounds
+  );
 
   const areaGrossM2 = areaGrossMm2 / 1_000_000;
   const areaNetM2 = Math.max(0, activeAreaMm2 - curvedMetrics.areaMm2) / 1_000_000;
@@ -854,9 +877,9 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
   const originX = (room.shape === 'custom' ? minX : 0) + getGridOrigin(gridSpanX, room.alignment);
   const originY = (room.shape === 'custom' ? minY : 0) + getGridOrigin(gridSpanY, room.alignment);
 
-  const fixtureMap = new Map<string, FixturePlacement['type']>();
+  const fixtureMap = new Map<string, FixturePlacement>();
   for (const f of room.fixtures) {
-    fixtureMap.set(`${f.row}:${f.col}`, f.type);
+    fixtureMap.set(`${f.row}:${f.col}`, f);
   }
 
   const colStart = Math.floor((minX - originX) / MODULE_MM);
@@ -871,6 +894,8 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
   let minCutDimMm = MODULE_MM;
   let fixturesTotalKg = 0;
   let maxSingleFixtureKg = 0;
+  let independentFixtureCount = 0;
+  let independentLoadKg = 0;
 
   const mainRunners: GridSegment[] = [];
   const crossTees1200: GridSegment[] = [];
@@ -900,7 +925,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     })),
   ];
 
-  const curvedAabbs = curvedBlockingObs.map((o) => getObstacleWorldAabb(o, Lx, Ly));
+  const curvedAabbs = curvedBlockingObs.map((o) => getObstacleWorldAabb(o, Lx, Ly, geom.bounds));
 
   for (const zone of elevationZones) {
     if (zone.rects.length === 0) continue;
@@ -943,7 +968,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
           curvedBlockingObs.length > 0 &&
           curvedAabbs.some((ab) => intersectRect(cellBox, ab) !== null)
         ) {
-          const curveVis = getCellCurveVisibilityRatio(clipRects, curvedBlockingObs, Lx, Ly);
+          const curveVis = getCellCurveVisibilityRatio(clipRects, curvedBlockingObs, Lx, Ly, geom.bounds);
           ratio *= curveVis;
           if (ratio < 0.015) continue;
           if (curveVis < 0.985) {
@@ -953,7 +978,9 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
 
         const isFull = ratio > 0.992;
         const status: GridTileCell['status'] = isFull ? 'full' : 'cut';
-        const placedFixture = isFull ? fixtureMap.get(`${row}:${col}`) : undefined;
+        const placement = isFull ? fixtureMap.get(`${row}:${col}`) : undefined;
+        const placedFixture = placement?.type;
+        const isIndependent = Boolean(placement?.independentSuspension);
 
         if (isFull) {
           fullTileCount++;
@@ -965,8 +992,13 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
 
         if (placedFixture) {
           const fw = FIXTURE_CATALOG[placedFixture].weightKg;
-          fixturesTotalKg += fw;
-          if (fw > maxSingleFixtureKg) maxSingleFixtureKg = fw;
+          if (isIndependent) {
+            independentFixtureCount++;
+            independentLoadKg += fw;
+          } else {
+            fixturesTotalKg += fw;
+            if (fw > maxSingleFixtureKg) maxSingleFixtureKg = fw;
+          }
         }
 
         cells.push({
@@ -984,6 +1016,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
           minCutDimMm: cellMinDim,
           clipRects,
           fixture: placedFixture,
+          independentSuspension: isIndependent,
         });
       }
     }
@@ -999,7 +1032,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
       }
 
       for (const y of yLines) {
-        const segs = clipHorizontalLine(y, minX, maxX, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+        const segs = clipHorizontalLine(y, minX, maxX, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip, geom.bounds);
         for (const [x1, x2] of segs) {
           mainRunners.push({
             x1,
@@ -1037,7 +1070,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
         for (let i = 0; i < yBoundaries.length - 1; i++) {
           const ya = yBoundaries[i];
           const yb = yBoundaries[i + 1];
-          const segs = clipVerticalLine(x, ya, yb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+          const segs = clipVerticalLine(x, ya, yb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip, geom.bounds);
           for (const [s1, s2] of segs) {
             crossTees1200.push({
               x1: x,
@@ -1058,7 +1091,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
           const xa = Math.max(minX, originX + m * MODULE_MM);
           const xb = Math.min(maxX, originX + (m + 1) * MODULE_MM);
           if (xb - xa <= 20) continue;
-          const segs = clipHorizontalLine(yMid, xa, xb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+          const segs = clipHorizontalLine(yMid, xa, xb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip, geom.bounds);
           for (const [s1, s2] of segs) {
             crossTees600.push({
               x1: s1,
@@ -1081,7 +1114,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
       }
 
       for (const x of xLines) {
-        const segs = clipVerticalLine(x, minY, maxY, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+        const segs = clipVerticalLine(x, minY, maxY, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip, geom.bounds);
         for (const [y1, y2] of segs) {
           mainRunners.push({
             x1: x,
@@ -1119,7 +1152,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
         for (let i = 0; i < xBoundaries.length - 1; i++) {
           const xa = xBoundaries[i];
           const xb = xBoundaries[i + 1];
-          const segs = clipHorizontalLine(y, xa, xb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+          const segs = clipHorizontalLine(y, xa, xb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip, geom.bounds);
           for (const [s1, s2] of segs) {
             crossTees1200.push({
               x1: s1,
@@ -1140,7 +1173,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
           const ya = Math.max(minY, originY + m * MODULE_MM);
           const yb = Math.min(maxY, originY + (m + 1) * MODULE_MM);
           if (yb - ya <= 20) continue;
-          const segs = clipVerticalLine(xMid, ya, yb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip);
+          const segs = clipVerticalLine(xMid, ya, yb, zone.rects, curvedBlockingObs, Lx, Ly, polyForClip, geom.bounds);
           for (const [s1, s2] of segs) {
             crossTees600.push({
               x1: xMid,
@@ -1172,7 +1205,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
         if (
           isPointInsideRects(bx, by, roomActiveBoxes, 200) &&
           (!polyForClip || isPointInPolygon(bx, by, polyForClip)) &&
-          !curvedBlockingObs.some((obs) => isPointInsideObstacle(obs, bx, by, Lx, Ly))
+          !curvedBlockingObs.some((obs) => isPointInsideObstacle(obs, bx, by, Lx, Ly, geom.bounds))
         ) {
           stabilityBraces.push({ x: bx, y: by });
         }
@@ -1242,9 +1275,11 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
       status: computeStatus(crossTeeLoadKg / profile.maxCrossLoadKg),
       note:
         maxSingleFixtureKg >= 6
-          ? `Corpo da ${maxSingleFixtureKg.toFixed(1)} kg: consigliata sospensione indipendente su carichi pesanti`
+          ? `Corpo su orditura da ${maxSingleFixtureKg.toFixed(1)} kg: attiva la sospensione indipendente per scaricare il traversino`
+          : independentFixtureCount > 0
+          ? `${independentFixtureCount} ${independentFixtureCount === 1 ? 'corpo sospeso' : 'corpi sospesi'} direttamente a solaio (${independentLoadKg.toFixed(1)} kg scaricati dall'orditura)`
           : maxSingleFixtureKg > 0
-          ? `Considera il corpo più pesante inserito (${maxSingleFixtureKg.toFixed(1)} kg)`
+          ? `Considera il corpo più pesante su orditura (${maxSingleFixtureKg.toFixed(1)} kg)`
           : 'Carico ripartito standard su modulo 60×120 cm',
     },
     {
@@ -1478,6 +1513,25 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     });
   }
 
+  if (independentFixtureCount > 0) {
+    const indGrossPcs = Math.ceil(independentFixtureCount * wasteMult);
+    const indPrice =
+      room.priceOverrides['AK-SOSP-IND'] ?? DEFAULT_BASE_PRICES['AK-SOSP-IND'] ?? 5.8;
+    bom.push({
+      sku: 'AK-SOSP-IND',
+      category: 'Sospensioni',
+      description: 'Kit Sospensione Indipendente a Solaio per corpi pesanti (coppia cavetti acciaio + fissaggi)',
+      unit: 'kit',
+      netQty: independentFixtureCount,
+      wastePercent: waste,
+      grossQty: indGrossPcs,
+      packSize: 10,
+      packsRequired: Math.ceil(indGrossPcs / 10),
+      unitPrice: indPrice,
+      totalPrice: indGrossPcs * indPrice,
+    });
+  }
+
   const totalMaterialCost = bom.reduce((sum, item) => sum + item.totalPrice, 0);
   const costPerM2 = areaNetM2 > 0 ? totalMaterialCost / areaNetM2 : 0;
 
@@ -1529,6 +1583,8 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     panelWeightKgM2,
     gridWeightKgM2,
     fixturesTotalKg,
+    independentFixtureCount,
+    independentLoadKg,
     totalLoadKgM2,
     totalCeilingWeightKg,
     designLoadKgM2,

@@ -1,8 +1,23 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { calculateRoomStructural, computeAutoFramingPatch } from '../engine/structuralEngine';
-import { Project, RoomConfig, StructuralResult } from '../types/ceiling';
+import { CompanyProfile, PriceOverrides, Project, RoomConfig, StructuralResult } from '../types/ceiling';
 
 const STORAGE_KEY = 'struttura60_projects_v3';
+const COMPANY_STORAGE_KEY = 'struttura60_company_v1';
+
+const DEFAULT_COMPANY_PROFILE: CompanyProfile = {
+  companyName: '',
+  vatNumber: '',
+  address: '',
+  phone: '',
+  email: '',
+  laborPricePerM2: 0,
+  discountPercent: 0,
+  vatPercent: 22,
+  quoteNotes:
+    'Validità offerta 30 gg. Inclusa ferramenta standard Akifix; escluse assistenze murarie e impianti elettrici/HVAC se non diversamente concordato.',
+  globalPriceList: {},
+};
 
 const DEFAULT_PROJECTS: Project[] = [
   {
@@ -260,6 +275,12 @@ interface ProjectsContextValue {
   activeRoom: RoomConfig | null;
   roomResult: StructuralResult | null;
   projectRoomResults: Array<{ room: RoomConfig; result: StructuralResult }>;
+  companyProfile: CompanyProfile;
+  updateCompanyProfile: (patch: Partial<CompanyProfile>) => void;
+  saveRoomPricesToGlobalList: (prices: PriceOverrides) => void;
+  applyGlobalPricesToActiveRoom: () => void;
+  applyGlobalPricesToAllRooms: () => void;
+  exportBackupPayload: () => string;
   canUndo: boolean;
   canRedo: boolean;
   undoCount: number;
@@ -282,6 +303,38 @@ interface ProjectsContextValue {
 }
 
 const ProjectsContext = createContext<ProjectsContextValue | null>(null);
+
+function normalizeCompanyProfile(raw: unknown): CompanyProfile {
+  if (!raw || typeof raw !== 'object') return DEFAULT_COMPANY_PROFILE;
+  const obj = raw as Partial<CompanyProfile>;
+  return {
+    companyName: typeof obj.companyName === 'string' ? obj.companyName : '',
+    vatNumber: typeof obj.vatNumber === 'string' ? obj.vatNumber : '',
+    address: typeof obj.address === 'string' ? obj.address : '',
+    phone: typeof obj.phone === 'string' ? obj.phone : '',
+    email: typeof obj.email === 'string' ? obj.email : '',
+    laborPricePerM2: Math.max(0, Number(obj.laborPricePerM2) || 0),
+    discountPercent: Math.max(0, Math.min(80, Number(obj.discountPercent) || 0)),
+    vatPercent: Math.max(0, Math.min(50, obj.vatPercent !== undefined ? Number(obj.vatPercent) : 22)),
+    quoteNotes: typeof obj.quoteNotes === 'string' ? obj.quoteNotes : DEFAULT_COMPANY_PROFILE.quoteNotes,
+    globalPriceList:
+      obj.globalPriceList && typeof obj.globalPriceList === 'object'
+        ? { ...obj.globalPriceList }
+        : {},
+  };
+}
+
+function loadInitialCompanyProfile(): CompanyProfile {
+  try {
+    const raw = localStorage.getItem(COMPANY_STORAGE_KEY);
+    if (raw) {
+      return normalizeCompanyProfile(JSON.parse(raw));
+    }
+  } catch {
+    // Fallback
+  }
+  return DEFAULT_COMPANY_PROFILE;
+}
 
 function normalizeRoom(r: Partial<RoomConfig>): RoomConfig {
   const roomHeightMm = r.roomHeightMm || 3200;
@@ -419,6 +472,10 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   });
 
+  const [companyProfile, setCompanyProfile] = useState<CompanyProfile>(() =>
+    loadInitialCompanyProfile()
+  );
+
   const { projects, activeProjectId, activeRoomId } = history.present;
 
   useEffect(() => {
@@ -428,6 +485,28 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       // Ignore storage errors
     }
   }, [projects]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(COMPANY_STORAGE_KEY, JSON.stringify(companyProfile));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [companyProfile]);
+
+  const updateCompanyProfile = useCallback((patch: Partial<CompanyProfile>) => {
+    setCompanyProfile((prev) => normalizeCompanyProfile({ ...prev, ...patch }));
+  }, []);
+
+  const saveRoomPricesToGlobalList = useCallback((prices: PriceOverrides) => {
+    setCompanyProfile((prev) => ({
+      ...prev,
+      globalPriceList: {
+        ...prev.globalPriceList,
+        ...prices,
+      },
+    }));
+  }, []);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) || projects[0] || null,
@@ -815,18 +894,100 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     });
   };
 
+  const applyGlobalPricesToActiveRoom = useCallback(() => {
+    const gPrices = companyProfile.globalPriceList;
+    if (!gPrices || Object.keys(gPrices).length === 0) return;
+    commitMutation((present) => {
+      const { activeProject: curProj, activeRoom: curRoom } = resolveSelection(present);
+      if (!curProj || !curRoom) return null;
+      return {
+        ...present,
+        projects: present.projects.map((p) =>
+          p.id !== curProj.id
+            ? p
+            : {
+                ...p,
+                updatedAt: new Date().toISOString(),
+                rooms: p.rooms.map((r) =>
+                  r.id !== curRoom.id
+                    ? r
+                    : { ...r, priceOverrides: { ...r.priceOverrides, ...gPrices } }
+                ),
+              }
+        ),
+      };
+    });
+  }, [companyProfile.globalPriceList]);
+
+  const applyGlobalPricesToAllRooms = useCallback(() => {
+    const gPrices = companyProfile.globalPriceList;
+    if (!gPrices || Object.keys(gPrices).length === 0) return;
+    commitMutation((present) => {
+      const { activeProject: curProj } = resolveSelection(present);
+      if (!curProj) return null;
+      return {
+        ...present,
+        projects: present.projects.map((p) =>
+          p.id !== curProj.id
+            ? p
+            : {
+                ...p,
+                updatedAt: new Date().toISOString(),
+                rooms: p.rooms.map((r) => ({
+                  ...r,
+                  priceOverrides: { ...r.priceOverrides, ...gPrices },
+                })),
+              }
+        ),
+      };
+    });
+  }, [companyProfile.globalPriceList]);
+
+  const exportBackupPayload = useCallback(() => {
+    return JSON.stringify(
+      {
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        companyProfile,
+        projects,
+      },
+      null,
+      2
+    );
+  }, [companyProfile, projects]);
+
   const importProjectsJson = (raw: string): { ok: boolean; error?: string } => {
     try {
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed) || parsed.length === 0 || !parsed[0].rooms) {
+      let rawProjects: unknown = null;
+      let importedCompany: CompanyProfile | null = null;
+
+      if (Array.isArray(parsed)) {
+        rawProjects = parsed;
+      } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { projects?: unknown }).projects)) {
+        rawProjects = (parsed as { projects: unknown[] }).projects;
+        if ((parsed as { companyProfile?: unknown }).companyProfile) {
+          importedCompany = normalizeCompanyProfile(
+            (parsed as { companyProfile: unknown }).companyProfile
+          );
+        }
+      }
+
+      if (!Array.isArray(rawProjects) || rawProjects.length === 0 || !(rawProjects[0] as Project).rooms) {
         return { ok: false, error: 'Formato archivio JSON non valido.' };
       }
-      const normalized = parsed.map((p) => ({
+
+      const normalized = (rawProjects as Project[]).map((p) => ({
         ...p,
         clientAddress: p.clientAddress || '',
         clientContact: p.clientContact || '',
         rooms: Array.isArray(p.rooms) ? p.rooms.map(normalizeRoom) : DEFAULT_PROJECTS[0].rooms,
       }));
+
+      if (importedCompany) {
+        setCompanyProfile(importedCompany);
+      }
+
       commitMutation(() => ({
         projects: normalized,
         activeProjectId: normalized[0].id,
@@ -854,6 +1015,12 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         activeRoom,
         roomResult,
         projectRoomResults,
+        companyProfile,
+        updateCompanyProfile,
+        saveRoomPricesToGlobalList,
+        applyGlobalPricesToActiveRoom,
+        applyGlobalPricesToAllRooms,
+        exportBackupPayload,
         canUndo: history.past.length > 0,
         canRedo: history.future.length > 0,
         undoCount: history.past.length,

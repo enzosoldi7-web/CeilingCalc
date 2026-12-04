@@ -4,6 +4,7 @@ import {
   Box,
   Columns2,
   FolderPlus,
+  Layers,
   Maximize,
   Maximize2,
   Menu,
@@ -29,11 +30,12 @@ import { Room3DViewer } from './components/Room3DViewer';
 import { RoomConfigPanel } from './components/RoomConfigPanel';
 import { StatusLabel } from './components/StatusLabel';
 import { StructuralView } from './components/StructuralView';
+import { VerticalSectionSvg } from './components/VerticalSectionSvg';
 import { ProjectsProvider, useProjects } from './store/projectsStore';
 import { FixtureType, RoomObstacle, WallOpening } from './types/ceiling';
 
 type ActiveTab = 'layout' | 'structural' | 'bom' | 'report';
-type SpatialMode = '2d' | '3d' | 'split';
+type SpatialMode = '2d' | '3d' | 'section' | 'split';
 
 const WorkspaceContent: React.FC = () => {
   const {
@@ -41,6 +43,11 @@ const WorkspaceContent: React.FC = () => {
     activeRoom,
     roomResult,
     projectRoomResults,
+    companyProfile,
+    updateCompanyProfile,
+    saveRoomPricesToGlobalList,
+    applyGlobalPricesToActiveRoom,
+    applyGlobalPricesToAllRooms,
     canUndo,
     canRedo,
     undo,
@@ -621,6 +628,18 @@ const WorkspaceContent: React.FC = () => {
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => setSpatialMode('section')}
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                                    spatialMode === 'section'
+                                      ? 'bg-white text-slate-900 shadow-xs'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  <Layers className="w-3.5 h-3.5" />
+                                  <span>Sezione 2D</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => setSpatialMode('split')}
                                   className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                                     spatialMode === 'split'
@@ -670,6 +689,7 @@ const WorkspaceContent: React.FC = () => {
 
                           {(spatialMode === '2d' || spatialMode === 'split') && (
                             <CadPlanCanvas
+                              project={activeProject}
                               room={activeRoom}
                               result={roomResult}
                               onToggleFixture={handleToggleFixture}
@@ -693,6 +713,10 @@ const WorkspaceContent: React.FC = () => {
                                 setFocusOminoSeq((s) => s + 1);
                               }}
                             />
+                          )}
+
+                          {spatialMode === 'section' && (
+                            <VerticalSectionSvg room={activeRoom} result={roomResult} />
                           )}
 
                           {(spatialMode === '3d' || spatialMode === 'split') && (
@@ -802,7 +826,12 @@ const WorkspaceContent: React.FC = () => {
                       activeRoom={activeRoom}
                       activeResult={roomResult}
                       projectRoomResults={projectRoomResults}
+                      companyProfile={companyProfile}
                       onUpdateRoom={updateActiveRoom}
+                      onSavePricesToGlobalList={saveRoomPricesToGlobalList}
+                      onApplyGlobalPricesToRoom={applyGlobalPricesToActiveRoom}
+                      onApplyGlobalPricesToAll={applyGlobalPricesToAllRooms}
+                      onUpdateCompanyProfile={updateCompanyProfile}
                     />
                   )}
 
@@ -812,6 +841,8 @@ const WorkspaceContent: React.FC = () => {
                       activeRoom={activeRoom}
                       activeResult={roomResult}
                       projectRoomResults={projectRoomResults}
+                      companyProfile={companyProfile}
+                      onUpdateCompanyProfile={updateCompanyProfile}
                     />
                   )}
                 </>
@@ -821,12 +852,20 @@ const WorkspaceContent: React.FC = () => {
         </main>
       </div>
 
-      <footer className="no-print sticky bottom-0 z-10 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-4 lg:px-6 py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5 text-[11px] text-slate-500">
-        <div className="font-medium text-slate-600 whitespace-nowrap">
-          © 2026 Struttura60 — Tutti i diritti riservati.
+      <footer className="no-print sticky bottom-0 z-10 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-4 lg:px-6 py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-slate-500">
+        <div className="flex flex-wrap items-center gap-2 text-slate-600">
+          <span className="font-medium whitespace-nowrap">© 2026 Tutti i diritti riservati</span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 whitespace-nowrap">
+            <BrandLogo3D size="sm" continuous />
+            <span>Struttura60</span>
+          </span>
+          <span className="text-slate-600 whitespace-nowrap">
+            by Vincenzo Soldi · tel. <span className="font-mono tabular-nums">000 0000000</span>
+          </span>
         </div>
         <div className="truncate">
-          Proprietà riservata · È vietata qualsiasi riproduzione, diffusione o utilizzo non autorizzato · Uso tecnico professionale
+          Proprietà riservata · È vietata qualsiasi riproduzione, diffusione o utilizzo non autorizzato
         </div>
       </footer>
 

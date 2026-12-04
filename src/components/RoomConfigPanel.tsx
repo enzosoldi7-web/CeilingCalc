@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   ANCHOR_PRESETS,
+  FIXTURE_CATALOG,
   HANGER_PRESETS,
   PANEL_PRESETS,
   PROFILE_PRESETS,
@@ -912,11 +913,10 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                         </div>
 
                         {(() => {
-                          const isAbbasso = obs.type === 'abbasso';
-                          const bMinX = isAbbasso ? Math.round(geomInfo.bounds.minX) : 0;
-                          const bMaxX = isAbbasso ? Math.round(geomInfo.bounds.maxX) : room.lengthMm;
-                          const bMinY = isAbbasso ? Math.round(geomInfo.bounds.minY) : 0;
-                          const bMaxY = isAbbasso ? Math.round(geomInfo.bounds.maxY) : room.widthMm;
+                          const bMinX = Math.round(Math.min(0, geomInfo.bounds.minX));
+                          const bMaxX = Math.round(Math.max(room.lengthMm, geomInfo.bounds.maxX));
+                          const bMinY = Math.round(Math.min(0, geomInfo.bounds.minY));
+                          const bMaxY = Math.round(Math.max(room.widthMm, geomInfo.bounds.maxY));
                           const spanX = Math.max(100, bMaxX - bMinX);
                           const spanY = Math.max(100, bMaxY - bMinY);
                           return (
@@ -956,8 +956,8 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                                         handleUpdateObstacle(obs.id, {
                                           widthMm: nextW,
                                           depthMm: nextW,
-                                          xMm: Math.min(obs.xMm, Math.max(0, room.lengthMm - nextW)),
-                                          yMm: Math.min(obs.yMm, Math.max(0, room.widthMm - nextW)),
+                                          xMm: Math.max(bMinX, Math.min(obs.xMm, Math.max(bMinX, bMaxX - nextW))),
+                                          yMm: Math.max(bMinY, Math.min(obs.yMm, Math.max(bMinY, bMaxY - nextW))),
                                         });
                                       } else {
                                         handleUpdateObstacle(obs.id, {
@@ -983,8 +983,8 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                                         handleUpdateObstacle(obs.id, {
                                           widthMm: nextD,
                                           depthMm: nextD,
-                                          xMm: Math.min(obs.xMm, Math.max(0, room.lengthMm - nextD)),
-                                          yMm: Math.min(obs.yMm, Math.max(0, room.widthMm - nextD)),
+                                          xMm: Math.max(bMinX, Math.min(obs.xMm, Math.max(bMinX, bMaxX - nextD))),
+                                          yMm: Math.max(bMinY, Math.min(obs.yMm, Math.max(bMinY, bMaxY - nextD))),
                                         });
                                       } else {
                                         handleUpdateObstacle(obs.id, {
@@ -1543,6 +1543,87 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
             </select>
           </div>
         </div>
+      </div>
+
+      {/* Corpi Incassati Posizionati & Sospensioni Indipendenti */}
+      <div className="p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Corpi Incassati ({room.fixtures.length})
+          </h3>
+          {result.independentFixtureCount > 0 && (
+            <span className="text-[11px] font-mono tabular-nums text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5">
+              {result.independentFixtureCount} a solaio
+            </span>
+          )}
+        </div>
+        {room.fixtures.length === 0 ? (
+          <div className="text-xs text-slate-500">
+            Usa gli strumenti nella barra CAD 2D (Plafoniera, Diffusore, Botola, Carico) per inserire corpi nei moduli 60×60.
+          </div>
+        ) : (
+          <div className="border border-slate-200 rounded divide-y divide-slate-200 max-h-52 overflow-y-auto">
+            {room.fixtures.map((fix) => {
+              const meta = FIXTURE_CATALOG[fix.type];
+              return (
+                <div
+                  key={`${fix.row}-${fix.col}`}
+                  className="px-2.5 py-1.5 bg-white flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900 truncate">
+                      {meta.label}{' '}
+                      <span className="font-mono text-[11px] text-slate-500">
+                        ({meta.weightKg} kg)
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-mono tabular-nums text-slate-500">
+                      Modulo R{fix.row + 1}·C{fix.col + 1}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label
+                      className="inline-flex items-center gap-1 cursor-pointer text-[11px] text-slate-700"
+                      title="Sospendi il corpo direttamente a solaio con catene/tiranti dedicati escludendo il peso dal profilo a T"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(fix.independentSuspension)}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          onChange({
+                            fixtures: room.fixtures.map((f) =>
+                              f.row === fix.row && f.col === fix.col
+                                ? { ...f, independentSuspension: checked }
+                                : f
+                            ),
+                          });
+                        }}
+                        className="w-3.5 h-3.5 accent-emerald-700 rounded border-slate-300"
+                      />
+                      <span>Sosp. ind.</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChange({
+                          fixtures: room.fixtures.filter(
+                            (f) => !(f.row === fix.row && f.col === fix.col)
+                          ),
+                        })
+                      }
+                      className="p-1 text-slate-400 hover:text-red-600 rounded"
+                      title="Rimuovi corpo"
+                      aria-label="Rimuovi corpo"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Pannelli, Profili & Sospensioni */}

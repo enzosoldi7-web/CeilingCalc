@@ -42,6 +42,12 @@
   animation: logo-spin-3d 3s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
 }
 
+.logo-3d-cube-loop {
+  position: relative;
+  transform-style: preserve-3d;
+  animation: logo-spin-3d-loop 4.5s linear infinite;
+}
+
 @keyframes logo-spin-3d {
   0% {
     transform: rotateX(-18deg) rotateY(0deg) scale(1.06);
@@ -57,8 +63,21 @@
   }
 }
 
+@keyframes logo-spin-3d-loop {
+  0% {
+    transform: rotateX(-12deg) rotateY(0deg);
+  }
+  50% {
+    transform: rotateX(12deg) rotateY(180deg);
+  }
+  100% {
+    transform: rotateX(-12deg) rotateY(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .logo-3d-cube {
+  .logo-3d-cube,
+  .logo-3d-cube-loop {
     animation: none;
   }
 }
