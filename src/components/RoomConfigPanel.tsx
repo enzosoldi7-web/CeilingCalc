@@ -6,7 +6,12 @@ import {
   PANEL_PRESETS,
   PROFILE_PRESETS,
 } from '../engine/catalog';
-import { buildRoomGeometry } from '../engine/roomGeometry';
+import {
+  buildRoomGeometry,
+  ensureClockwiseVertices,
+  getDefaultCustomBulgesForRoom,
+  getDefaultCustomVerticesForRoom,
+} from '../engine/roomGeometry';
 import {
   AbbassoMode,
   CurvedWallsMap,
@@ -16,6 +21,7 @@ import {
   ObstacleShape,
   ObstacleType,
   OuterWallSide,
+  Point2D,
   ProfileSystemId,
   RoomConfig,
   RoomObstacle,
@@ -113,10 +119,17 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
   );
   const [localExpandedOpId, setLocalExpandedOpId] = useState<string | null>(null);
   const [selectedOuterSide, setSelectedOuterSide] = useState<OuterWallSide>('top');
+  const [selectedCustomEdgeIdx, setSelectedCustomEdgeIdx] = useState<number>(0);
 
   const geomInfo = buildRoomGeometry(room, 16);
+  const safeCustomEdgeIdx = Math.min(
+    selectedCustomEdgeIdx,
+    Math.max(0, geomInfo.wallSpecs.length - 1)
+  );
   const activeOuterSpec =
-    geomInfo.wallSpecs.find((w) => w.side === selectedOuterSide) || geomInfo.wallSpecs[0];
+    room.shape === 'custom'
+      ? geomInfo.wallSpecs[safeCustomEdgeIdx] || geomInfo.wallSpecs[0]
+      : geomInfo.wallSpecs.find((w) => w.side === selectedOuterSide) || geomInfo.wallSpecs[0];
 
   const handleSetOuterWallBulge = (side: OuterWallSide, rawVal: number) => {
     const spec = geomInfo.wallSpecs.find((w) => w.side === side);
@@ -130,6 +143,18 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
       next[side] = val;
     }
     onChange({ curvedWalls: Object.keys(next).length > 0 ? next : undefined });
+  };
+
+  const handleSetCustomWallBulge = (edgeIdx: number, rawVal: number) => {
+    const spec = geomInfo.wallSpecs.find((w) => w.edgeIndex === edgeIdx);
+    const maxOut = spec ? spec.maxOutwardMm : 3000;
+    const maxIn = spec ? spec.maxInwardMm : 1200;
+    const val = Math.round(Math.max(-maxIn, Math.min(maxOut, rawVal)));
+    const verts = ensureClockwiseVertices(getDefaultCustomVerticesForRoom(room));
+    const bulges = [...getDefaultCustomBulgesForRoom(room)];
+    while (bulges.length < verts.length) bulges.push(0);
+    bulges[edgeIdx] = Math.abs(val) < 10 ? 0 : val;
+    onChange({ customVertices: verts, customWallBulges: bulges });
   };
 
   const expandedObsId =
@@ -319,6 +344,7 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
       id,
       type,
       side: spec ? spec.side : defaultSide,
+      edgeIndex: room.shape === 'custom' && spec ? spec.edgeIndex : undefined,
       label:
         type === 'porta'
           ? `Porta ${count}`
@@ -395,34 +421,170 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
 
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1">Forma Stanza</label>
-          <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded border border-slate-200">
-            {(['rect', 'L'] as RoomShape[]).map((sh) => (
+          <div className="grid grid-cols-3 gap-1 p-0.5 bg-slate-100 rounded border border-slate-200">
+            {(['rect', 'L', 'custom'] as RoomShape[]).map((sh) => (
               <button
                 key={sh}
                 type="button"
-                onClick={() => onChange({ shape: sh })}
+                onClick={() => {
+                  if (sh === 'custom' && room.shape !== 'custom') {
+                    onChange({
+                      shape: 'custom',
+                      customVertices: getDefaultCustomVerticesForRoom(room),
+                      customWallBulges: getDefaultCustomBulgesForRoom(room),
+                    });
+                  } else {
+                    onChange({ shape: sh });
+                  }
+                }}
                 className={`py-1 text-xs font-medium rounded transition-colors ${
                   room.shape === sh
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {sh === 'rect' ? 'Rettangolare' : 'Pianta a L'}
+                {sh === 'rect' ? 'Rettangolare' : sh === 'L' ? 'Pianta a L' : 'Poligono'}
               </button>
             ))}
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Lunghezza Lx (mm)</label>
-            {numInput(room.lengthMm, 1200, 30000, 100, (v) => onChange({ lengthMm: v }))}
+        {room.shape !== 'custom' ? (
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Lunghezza Lx (mm)</label>
+              {numInput(room.lengthMm, 1200, 30000, 100, (v) => onChange({ lengthMm: v }))}
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Larghezza Ly (mm)</label>
+              {numInput(room.widthMm, 1200, 30000, 100, (v) => onChange({ widthMm: v }))}
+            </div>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Larghezza Ly (mm)</label>
-            {numInput(room.widthMm, 1200, 30000, 100, (v) => onChange({ widthMm: v }))}
-          </div>
-        </div>
+        ) : (
+          (() => {
+            const verts = ensureClockwiseVertices(getDefaultCustomVerticesForRoom(room));
+            const bulges = [...getDefaultCustomBulgesForRoom(room)];
+            while (bulges.length < verts.length) bulges.push(0);
+
+            const updateVerts = (nextVerts: Point2D[], nextBulges: number[]) => {
+              const minX = Math.min(...nextVerts.map((p) => p.x));
+              const maxX = Math.max(...nextVerts.map((p) => p.x));
+              const minY = Math.min(...nextVerts.map((p) => p.y));
+              const maxY = Math.max(...nextVerts.map((p) => p.y));
+              onChange({
+                shape: 'custom',
+                lengthMm: Math.max(1200, Math.round(maxX - minX)),
+                widthMm: Math.max(1200, Math.round(maxY - minY)),
+                customVertices: nextVerts,
+                customWallBulges: nextBulges,
+              });
+            };
+
+            const handleAddPolygonVertex = () => {
+              let bestIdx = 0;
+              let bestLen = -1;
+              for (let i = 0; i < verts.length; i++) {
+                const a = verts[i];
+                const b = verts[(i + 1) % verts.length];
+                const len = Math.hypot(b.x - a.x, b.y - a.y);
+                if (len > bestLen) {
+                  bestLen = len;
+                  bestIdx = i;
+                }
+              }
+              const a = verts[bestIdx];
+              const b = verts[(bestIdx + 1) % verts.length];
+              const mid: Point2D = {
+                x: Math.round((a.x + b.x) / 2),
+                y: Math.round((a.y + b.y) / 2),
+              };
+              const nextV = [
+                ...verts.slice(0, bestIdx + 1),
+                mid,
+                ...verts.slice(bestIdx + 1),
+              ];
+              const nextB = [
+                ...bulges.slice(0, bestIdx + 1),
+                0,
+                ...bulges.slice(bestIdx + 1),
+              ];
+              nextB[bestIdx] = 0;
+              updateVerts(nextV, nextB);
+            };
+
+            return (
+              <div className="pt-1 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    Vertici Perimetro ({verts.length})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleAddPolygonVertex}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-slate-50 text-blue-700 border border-slate-200 rounded hover:bg-slate-100"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Vertice</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChange({
+                          shape: 'rect',
+                          customVertices: undefined,
+                          customWallBulges: undefined,
+                        })
+                      }
+                      className="px-2 py-0.5 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100"
+                    >
+                      Rettangolo
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-48 overflow-y-auto border border-slate-200 rounded divide-y divide-slate-100 bg-slate-50/50">
+                  {verts.map((v, idx) => (
+                    <div key={`pv-${idx}`} className="px-2 py-1.5 flex items-center gap-1.5">
+                      <span className="w-6 text-[11px] font-mono font-semibold text-slate-600 shrink-0">
+                        V{idx + 1}
+                      </span>
+                      <div className="flex-1">
+                        {numInput(Math.round(v.x), 0, 30000, 50, (val) => {
+                          const nextV = verts.map((pt, i) =>
+                            i === idx ? { ...pt, x: Math.round(val) } : pt
+                          );
+                          updateVerts(nextV, bulges);
+                        })}
+                      </div>
+                      <div className="flex-1">
+                        {numInput(Math.round(v.y), 0, 30000, 50, (val) => {
+                          const nextV = verts.map((pt, i) =>
+                            i === idx ? { ...pt, y: Math.round(val) } : pt
+                          );
+                          updateVerts(nextV, bulges);
+                        })}
+                      </div>
+                      {verts.length > 3 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextV = verts.filter((_, i) => i !== idx);
+                            const nextB = bulges.filter((_, i) => i !== idx);
+                            updateVerts(nextV, nextB);
+                          }}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded"
+                          title={`Rimuovi V${idx + 1}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()
+        )}
 
         {room.shape === 'L' && (
           <div className="pt-2 border-t border-slate-100 space-y-2">
@@ -467,36 +629,62 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-4 gap-1 p-0.5 bg-slate-100 rounded border border-slate-200">
-            {(
-              [
-                { side: 'top', label: 'Nord' },
-                { side: 'right', label: 'Est' },
-                { side: 'bottom', label: 'Sud' },
-                { side: 'left', label: 'Ovest' },
-              ] as Array<{ side: OuterWallSide; label: string }>
-            ).map(({ side, label }) => {
-              const bulge = Math.round(room.curvedWalls?.[side] || 0);
-              const isActive = selectedOuterSide === side;
-              return (
-                <button
-                  key={side}
-                  type="button"
-                  onClick={() => setSelectedOuterSide(side)}
-                  className={`py-1 px-1 text-xs font-medium rounded transition-colors ${
-                    isActive
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <span>{label}</span>
-                  {bulge !== 0 && (
-                    <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-blue-600 align-middle" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          {room.shape === 'custom' ? (
+            <div className="flex flex-wrap gap-1 p-1 bg-slate-100 rounded border border-slate-200">
+              {geomInfo.wallSpecs.map((spec) => {
+                const bulge = Math.round(spec.bulgeMm);
+                const isActive = safeCustomEdgeIdx === spec.edgeIndex;
+                return (
+                  <button
+                    key={spec.edgeIndex}
+                    type="button"
+                    onClick={() => setSelectedCustomEdgeIdx(spec.edgeIndex)}
+                    className={`py-1 px-2 text-xs font-medium rounded transition-colors ${
+                      isActive
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>L{spec.edgeIndex + 1}</span>
+                    {bulge !== 0 && (
+                      <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-blue-600 align-middle" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-4 gap-1 p-0.5 bg-slate-100 rounded border border-slate-200">
+              {(
+                [
+                  { side: 'top', label: 'Nord' },
+                  { side: 'right', label: 'Est' },
+                  { side: 'bottom', label: 'Sud' },
+                  { side: 'left', label: 'Ovest' },
+                ] as Array<{ side: OuterWallSide; label: string }>
+              ).map(({ side, label }) => {
+                const bulge = Math.round(room.curvedWalls?.[side] || 0);
+                const isActive = selectedOuterSide === side;
+                return (
+                  <button
+                    key={side}
+                    type="button"
+                    onClick={() => setSelectedOuterSide(side)}
+                    className={`py-1 px-1 text-xs font-medium rounded transition-colors ${
+                      isActive
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>{label}</span>
+                    {bulge !== 0 && (
+                      <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-blue-600 align-middle" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {activeOuterSpec && (
             <div className="bg-slate-50/70 border border-slate-200 rounded p-2.5 space-y-2">
@@ -510,7 +698,10 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                     -activeOuterSpec.maxInwardMm,
                     activeOuterSpec.maxOutwardMm,
                     50,
-                    (v) => handleSetOuterWallBulge(selectedOuterSide, v)
+                    (v) =>
+                      room.shape === 'custom'
+                        ? handleSetCustomWallBulge(activeOuterSpec.edgeIndex, v)
+                        : handleSetOuterWallBulge(selectedOuterSide, v)
                   )}
                 </div>
                 <div className="text-[11px] font-mono tabular-nums text-slate-600 leading-snug pb-1">
@@ -537,7 +728,11 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                     <button
                       key={val}
                       type="button"
-                      onClick={() => handleSetOuterWallBulge(selectedOuterSide, clamped)}
+                      onClick={() =>
+                        room.shape === 'custom'
+                          ? handleSetCustomWallBulge(activeOuterSpec.edgeIndex, clamped)
+                          : handleSetOuterWallBulge(selectedOuterSide, clamped)
+                      }
                       className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
                         isCurrent
                           ? 'bg-blue-700 text-white border-blue-700'
@@ -872,16 +1067,35 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                                 handleUpdateObstacle(obs.id, { rotationDeg: Math.round(v) })
                               )}
                             </div>
-                            {obs.shape === 'round' && (
-                              <div>
-                                <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
-                                  Spessore Muro (mm)
-                                </label>
-                                {numInput(obs.wallThicknessMm ?? 150, 50, 500, 10, (v) =>
-                                  handleUpdateObstacle(obs.id, { wallThicknessMm: Math.round(v) })
-                                )}
-                              </div>
-                            )}
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                                Spessore Muro (mm)
+                              </label>
+                              {obs.shape === 'round'
+                                ? numInput(obs.wallThicknessMm ?? 150, 50, 500, 10, (v) =>
+                                    handleUpdateObstacle(obs.id, { wallThicknessMm: Math.round(v) })
+                                  )
+                                : numInput(
+                                    obs.widthMm >= obs.depthMm ? obs.depthMm : obs.widthMm,
+                                    50,
+                                    500,
+                                    10,
+                                    (v) => {
+                                      const t = Math.round(v);
+                                      if (obs.widthMm >= obs.depthMm) {
+                                        handleUpdateObstacle(obs.id, {
+                                          depthMm: t,
+                                          wallThicknessMm: t,
+                                        });
+                                      } else {
+                                        handleUpdateObstacle(obs.id, {
+                                          widthMm: t,
+                                          wallThicknessMm: t,
+                                        });
+                                      }
+                                    }
+                                  )}
+                            </div>
                           </div>
                           <div className="flex flex-wrap gap-1">
                             {[0, 45, 90, 180, -90].map((deg) => (
@@ -1056,12 +1270,21 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
           <div className="border border-slate-200 rounded divide-y divide-slate-200">
             {openings.map((op) => {
               const isOpen = expandedOpId === op.id;
-              const wallSpec = geomInfo.wallSpecs.find((w) => w.side === op.side) || geomInfo.wallSpecs[0];
+              const wallSpec =
+                (op.edgeIndex !== undefined
+                  ? geomInfo.wallSpecs.find((w) => w.edgeIndex === op.edgeIndex)
+                  : undefined) ||
+                geomInfo.wallSpecs.find((w) => w.side === op.side) ||
+                geomInfo.wallSpecs[0];
               const wallMaxSpan = wallSpec
                 ? Math.max(600, Math.round(Math.abs(wallSpec.bulgeMm) >= 10 ? wallSpec.arcLengthMm : wallSpec.chordMm))
                 : room.lengthMm;
               const sideLabel =
                 op.side === 'top' ? 'Nord' : op.side === 'right' ? 'Est' : op.side === 'bottom' ? 'Sud' : 'Ovest';
+              const displayWallName =
+                room.shape === 'custom' && wallSpec
+                  ? `Lato ${wallSpec.edgeIndex + 1} (${sideLabel})`
+                  : `Parete ${sideLabel}`;
 
               return (
                 <div key={op.id} className="bg-white">
@@ -1079,7 +1302,7 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-slate-900 truncate">{op.label}</div>
                         <div className="text-[11px] font-mono tabular-nums text-slate-500">
-                          Parete {sideLabel} · {op.widthMm}×{op.heightMm} mm
+                          {displayWallName} · {op.widthMm}×{op.heightMm} mm
                           {op.type === 'finestra' ? ` · dav. ${op.sillHeightMm} mm` : ''}
                         </div>
                       </div>
@@ -1100,28 +1323,67 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Parete</label>
-                          <select
-                            value={op.side}
-                            onChange={(e) => {
-                              const nextSide = e.target.value as OuterWallSide;
-                              const nextSpec = geomInfo.wallSpecs.find((w) => w.side === nextSide);
-                              const nextSpan = nextSpec
-                                ? Math.max(600, Math.round(Math.abs(nextSpec.bulgeMm) >= 10 ? nextSpec.arcLengthMm : nextSpec.chordMm))
-                                : room.lengthMm;
-                              const nextW = Math.min(op.widthMm, nextSpan - 100);
-                              handleUpdateOpening(op.id, {
-                                side: nextSide,
-                                widthMm: Math.max(400, nextW),
-                                offsetMm: Math.min(op.offsetMm, Math.max(0, nextSpan - nextW)),
-                              });
-                            }}
-                            className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
-                          >
-                            <option value="top">Nord (alto)</option>
-                            <option value="right">Est (destra)</option>
-                            <option value="bottom">Sud (basso)</option>
-                            <option value="left">Ovest (sinistra)</option>
-                          </select>
+                          {room.shape === 'custom' ? (
+                            <select
+                              value={String(wallSpec?.edgeIndex ?? 0)}
+                              onChange={(e) => {
+                                const nextEdgeIdx = Number(e.target.value);
+                                const nextSpec = geomInfo.wallSpecs.find((w) => w.edgeIndex === nextEdgeIdx);
+                                if (!nextSpec) return;
+                                const nextSpan = Math.max(
+                                  600,
+                                  Math.round(
+                                    Math.abs(nextSpec.bulgeMm) >= 10
+                                      ? nextSpec.arcLengthMm
+                                      : nextSpec.chordMm
+                                  )
+                                );
+                                const nextW = Math.min(op.widthMm, nextSpan - 100);
+                                handleUpdateOpening(op.id, {
+                                  side: nextSpec.side,
+                                  edgeIndex: nextSpec.edgeIndex,
+                                  widthMm: Math.max(400, nextW),
+                                  offsetMm: Math.min(op.offsetMm, Math.max(0, nextSpan - nextW)),
+                                });
+                              }}
+                              className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+                            >
+                              {geomInfo.wallSpecs.map((w) => {
+                                const sLbl =
+                                  w.side === 'top' ? 'Nord' : w.side === 'right' ? 'Est' : w.side === 'bottom' ? 'Sud' : 'Ovest';
+                                const spanM = (Math.abs(w.bulgeMm) >= 10 ? w.arcLengthMm : w.chordMm) / 1000;
+                                return (
+                                  <option key={w.edgeIndex} value={String(w.edgeIndex)}>
+                                    Lato {w.edgeIndex + 1} ({sLbl} · {spanM.toFixed(2)} m)
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          ) : (
+                            <select
+                              value={op.side}
+                              onChange={(e) => {
+                                const nextSide = e.target.value as OuterWallSide;
+                                const nextSpec = geomInfo.wallSpecs.find((w) => w.side === nextSide);
+                                const nextSpan = nextSpec
+                                  ? Math.max(600, Math.round(Math.abs(nextSpec.bulgeMm) >= 10 ? nextSpec.arcLengthMm : nextSpec.chordMm))
+                                  : room.lengthMm;
+                                const nextW = Math.min(op.widthMm, nextSpan - 100);
+                                handleUpdateOpening(op.id, {
+                                  side: nextSide,
+                                  edgeIndex: undefined,
+                                  widthMm: Math.max(400, nextW),
+                                  offsetMm: Math.min(op.offsetMm, Math.max(0, nextSpan - nextW)),
+                                });
+                              }}
+                              className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+                            >
+                              <option value="top">Nord (alto)</option>
+                              <option value="right">Est (destra)</option>
+                              <option value="bottom">Sud (basso)</option>
+                              <option value="left">Ovest (sinistra)</option>
+                            </select>
+                          )}
                         </div>
                         <div>
                           <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Etichetta</label>

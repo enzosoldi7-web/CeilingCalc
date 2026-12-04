@@ -1,6 +1,6 @@
 import type { ComputoMetricoResult } from '../engine/computoMetrico';
 
-export type RoomShape = 'rect' | 'L';
+export type RoomShape = 'rect' | 'L' | 'custom';
 export type CutCorner = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
 export type GridOrientation = 0 | 90;
 export type GridAlignment = 'centered' | 'centered-offset' | 'corner';
@@ -19,6 +19,7 @@ export interface WallOpening {
   id: string;
   type: WallOpeningType;
   side: OuterWallSide;
+  edgeIndex?: number;
   label: string;
   offsetMm: number;
   widthMm: number;
@@ -71,6 +72,8 @@ export interface RoomConfig {
   cutWidthMm: number;
   cutCorner: CutCorner;
   curvedWalls?: CurvedWallsMap; // Freccia curva pareti esterne in mm (+ verso esterno, - verso interno)
+  customVertices?: Point2D[]; // Vertici poligono perimetrale libero (mm)
+  customWallBulges?: number[]; // Freccia curva per ciascun lato del poligono libero (mm)
   roomHeightMm: number; // Altezza totale stanza da pavimento a solaio
   ceilingHeightMm: number; // Altezza finita controsoffitto da pavimento
   plenumHeightMm: number; // Derivato: roomHeightMm - ceilingHeightMm

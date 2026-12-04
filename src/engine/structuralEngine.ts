@@ -62,6 +62,14 @@ function getRoomRectsAndGeom(room: RoomConfig): {
   const geom = buildRoomGeometry(room, 28);
   const { minX, maxX, minY, maxY } = geom.bounds;
 
+  if (room.shape === 'custom') {
+    return {
+      geom,
+      polygon: geom.polygon,
+      rects: [{ x1: minX, y1: minY, x2: maxX, y2: maxY }],
+    };
+  }
+
   if (room.shape === 'rect') {
     return {
       geom,
@@ -754,7 +762,8 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
   const Lx = Math.max(600, room.lengthMm);
   const Ly = Math.max(600, room.widthMm);
   const { minX, maxX, minY, maxY } = geom.bounds;
-  const polyForClip = geom.hasCurvedWall ? polygon : undefined;
+  const usePolyClip = geom.hasCurvedWall || room.shape === 'custom';
+  const polyForClip = usePolyClip ? polygon : undefined;
 
   const { blockingBoxes, curvedBlockingObs, dropSpecs } = getBlockingAndDropObstacles(
     room,
@@ -780,7 +789,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     const metrics = measureBoxesRegion(clipped);
     const curvedInDrop = measureCurvedObstaclesInBoxes(curvedBlockingObs, clipped, Lx, Ly, polyForClip);
     let dropZoneAreaMm2 = metrics.areaMm2;
-    if (geom.hasCurvedWall) {
+    if (usePolyClip) {
       const clippedGross = measureBlockedBoxesInsidePolygon(clipped, polygon);
       dropZoneAreaMm2 = clippedGross.blockedAreaMm2;
     }
@@ -817,7 +826,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
   let activeAreaMm2 = 0;
   let activePerimMm = 0;
 
-  if (!geom.hasCurvedWall) {
+  if (!usePolyClip) {
     const grossMetrics = measureBoxesRegion(baseRects);
     const activeMetrics = measureBoxesRegion(roomActiveBoxes);
     areaGrossMm2 = grossMetrics.areaMm2;
@@ -840,8 +849,10 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
   const perimeterM = (activePerimMm + curvedMetrics.perimeterMm) / 1000;
   const extraDropPerimeterM = extraDropPerimeterMm / 1000;
 
-  const originX = getGridOrigin(Lx, room.alignment);
-  const originY = getGridOrigin(Ly, room.alignment);
+  const gridSpanX = room.shape === 'custom' ? Math.max(600, maxX - minX) : Lx;
+  const gridSpanY = room.shape === 'custom' ? Math.max(600, maxY - minY) : Ly;
+  const originX = (room.shape === 'custom' ? minX : 0) + getGridOrigin(gridSpanX, room.alignment);
+  const originY = (room.shape === 'custom' ? minY : 0) + getGridOrigin(gridSpanY, room.alignment);
 
   const fixtureMap = new Map<string, FixturePlacement['type']>();
   for (const f of room.fixtures) {

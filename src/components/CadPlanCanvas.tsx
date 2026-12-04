@@ -10,6 +10,7 @@ import {
   MousePointer2,
   Move,
   PackagePlus,
+  PenTool,
   SquareDot,
   Trash2,
   User,
@@ -20,7 +21,10 @@ import { FIXTURE_CATALOG, PROFILE_PRESETS } from '../engine/catalog';
 import { getCurvedWallOutline } from '../engine/obstacleGeometry';
 import {
   buildRoomGeometryFromParams,
+  ensureClockwiseVertices,
   evaluateWallOpeningPlacement,
+  getDefaultCustomBulgesForRoom,
+  getDefaultCustomVerticesForRoom,
   projectOpeningOntoWalls,
   sampleCircularWallArc,
 } from '../engine/roomGeometry';
@@ -28,6 +32,7 @@ import {
   CurvedWallsMap,
   FixtureType,
   OuterWallSide,
+  Point2D,
   RoomConfig,
   RoomObserver,
   RoomObstacle,
@@ -54,7 +59,7 @@ interface CadPlanCanvasProps {
   printMode?: boolean;
 }
 
-type ToolMode = 'select' | FixtureType | 'erase' | 'delete-obj';
+type ToolMode = 'select' | 'draw-wall' | FixtureType | 'erase' | 'delete-obj';
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 type PerimeterWallEdge = 'north' | 'south' | 'west' | 'east' | 'cut-h' | 'cut-v';
 
@@ -72,6 +77,30 @@ interface ObstacleDragSession {
   isRoundLock: boolean;
 }
 
+interface WallEndpointDragSession {
+  kind: 'wall-endpoint';
+  obsId: string;
+  end: 'a' | 'b';
+  fixedX: number;
+  fixedY: number;
+  thicknessMm: number;
+}
+
+interface DrawWallSession {
+  kind: 'draw-wall';
+  x1: number;
+  y1: number;
+  thicknessMm: number;
+}
+
+interface DrawWallDraft {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  thicknessMm: number;
+}
+
 interface WallDragSession {
   kind: 'wall';
   edge: PerimeterWallEdge;
@@ -83,9 +112,28 @@ interface WallDragSession {
   origCutWidthMm: number;
 }
 
+interface VertexDragSession {
+  kind: 'vertex';
+  vertexIndex: number;
+  startSvgX: number;
+  startSvgY: number;
+  baseVertices: Point2D[];
+  baseBulges: number[];
+}
+
+interface CustomEdgeDragSession {
+  kind: 'custom-edge';
+  edgeIndex: number;
+  startSvgX: number;
+  startSvgY: number;
+  baseVertices: Point2D[];
+  baseBulges: number[];
+}
+
 interface CurveDragSession {
   kind: 'curve';
   side: OuterWallSide;
+  edgeIndex: number;
   outNx: number;
   outNy: number;
   startSvgX: number;
@@ -109,6 +157,7 @@ interface OpeningDragSession {
   kind: 'opening';
   openingId: string;
   origSide: OuterWallSide;
+  origEdgeIndex?: number;
   tx: number;
   ty: number;
   startSvgX: number;
@@ -120,17 +169,24 @@ interface OpeningDragSession {
 
 type DragSession =
   | ObstacleDragSession
+  | WallEndpointDragSession
+  | DrawWallSession
   | WallDragSession
+  | VertexDragSession
+  | CustomEdgeDragSession
   | CurveDragSession
   | ObserverDragSession
   | OpeningDragSession;
 
 interface WallDragDraft {
+  shape?: 'rect' | 'L' | 'custom';
   lengthMm: number;
   widthMm: number;
   cutLengthMm: number;
   cutWidthMm: number;
   curvedWalls?: CurvedWallsMap;
+  customVertices?: Point2D[];
+  customWallBulges?: number[];
   shiftObsX: number;
   shiftObsY: number;
 }
@@ -171,9 +227,13 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   const [showDims, setShowDims] = useState(true);
   const [hoveredCellId, setHoveredCellId] = useState<string | null>(null);
   const [hoveredWall, setHoveredWall] = useState<PerimeterWallEdge | null>(null);
-  const [hoveredCurveSide, setHoveredCurveSide] = useState<OuterWallSide | null>(null);
+  const [hoveredCustomEdgeIdx, setHoveredCustomEdgeIdx] = useState<number | null>(null);
+  const [hoveredVertexIdx, setHoveredVertexIdx] = useState<number | null>(null);
+  const [selectedVertexIdx, setSelectedVertexIdx] = useState<number | null>(null);
+  const [hoveredCurveSide, setHoveredCurveSide] = useState<string | null>(null);
   const [dragDraft, setDragDraft] = useState<RoomObstacle | null>(null);
   const [wallDraft, setWallDraft] = useState<WallDragDraft | null>(null);
+  const [drawWallDraft, setDrawWallDraft] = useState<DrawWallDraft | null>(null);
   const [observerDraft, setObserverDraft] = useState<RoomObserver | null>(null);
   const [openingDraft, setOpeningDraft] = useState<WallOpening | null>(null);
 
@@ -181,33 +241,39 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   const dragRef = useRef<DragSession | null>(null);
   const dragDraftRef = useRef<RoomObstacle | null>(null);
   const wallDraftRef = useRef<WallDragDraft | null>(null);
+  const drawWallDraftRef = useRef<DrawWallDraft | null>(null);
   const observerDraftRef = useRef<RoomObserver | null>(null);
   const openingDraftRef = useRef<WallOpening | null>(null);
 
+  const activeShape = wallDraft?.shape ?? room.shape;
   const Lx = Math.max(600, wallDraft ? wallDraft.lengthMm : room.lengthMm);
   const Ly = Math.max(600, wallDraft ? wallDraft.widthMm : room.widthMm);
   const activeCutLx = wallDraft ? wallDraft.cutLengthMm : room.cutLengthMm;
   const activeCutLy = wallDraft ? wallDraft.cutWidthMm : room.cutWidthMm;
   const activeCurvedWalls = wallDraft ? wallDraft.curvedWalls : room.curvedWalls;
+  const activeCustomVertices = wallDraft ? wallDraft.customVertices : room.customVertices;
+  const activeCustomBulges = wallDraft ? wallDraft.customWallBulges : room.customWallBulges;
 
   const geom = buildRoomGeometryFromParams(
-    room.shape,
+    activeShape,
     Lx,
     Ly,
     activeCutLx,
     activeCutLy,
     room.cutCorner || 'top-right',
     activeCurvedWalls,
-    28
+    28,
+    activeCustomVertices,
+    activeCustomBulges
   );
   const geomRef = useRef(geom);
   geomRef.current = geom;
 
   const pad = showDims ? 600 : 180;
-  const vbMinX = geom.bounds.minX - pad;
-  const vbMinY = geom.bounds.minY - pad;
-  const vbWidth = geom.bounds.maxX - geom.bounds.minX + pad * 2;
-  const vbHeight = geom.bounds.maxY - geom.bounds.minY + pad * 2;
+  const vbMinX = Math.min(0, geom.bounds.minX) - pad;
+  const vbMinY = Math.min(0, geom.bounds.minY) - pad;
+  const vbWidth = Math.max(Lx, geom.bounds.maxX) - Math.min(0, geom.bounds.minX) + pad * 2;
+  const vbHeight = Math.max(Ly, geom.bounds.maxY) - Math.min(0, geom.bounds.minY) + pad * 2;
 
   const displayPolygon = wallDraft ? geom.polygon : result.polygon;
   const polygonPoints = displayPolygon.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
@@ -246,17 +312,162 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       if (!pt) return;
 
       const step = e.altKey ? 1 : snapMm;
+
+      if (session.kind === 'draw-wall') {
+        let tx = snapValue(pt.x, step);
+        let ty = snapValue(pt.y, step);
+        if (e.shiftKey) {
+          const rdx = pt.x - session.x1;
+          const rdy = pt.y - session.y1;
+          const len = Math.hypot(rdx, rdy);
+          if (len > 20) {
+            const ang = Math.atan2(rdy, rdx);
+            const snapAng = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12);
+            tx = snapValue(session.x1 + Math.cos(snapAng) * len, step);
+            ty = snapValue(session.y1 + Math.sin(snapAng) * len, step);
+          }
+        }
+        const nextDraw: DrawWallDraft = {
+          x1: session.x1,
+          y1: session.y1,
+          x2: tx,
+          y2: ty,
+          thicknessMm: session.thicknessMm,
+        };
+        drawWallDraftRef.current = nextDraw;
+        setDrawWallDraft(nextDraw);
+        return;
+      }
+
+      if (session.kind === 'wall-endpoint') {
+        const sourceObs = obstacles.find((o) => o.id === session.obsId);
+        if (!sourceObs) return;
+        let px = snapValue(pt.x, step);
+        let py = snapValue(pt.y, step);
+        if (e.shiftKey) {
+          const rdx = px - session.fixedX;
+          const rdy = py - session.fixedY;
+          const len = Math.hypot(rdx, rdy);
+          if (len > 20) {
+            const ang = Math.atan2(rdy, rdx);
+            const snapAng = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12);
+            px = snapValue(session.fixedX + Math.cos(snapAng) * len, step);
+            py = snapValue(session.fixedY + Math.sin(snapAng) * len, step);
+          }
+        }
+        const ax = session.end === 'a' ? px : session.fixedX;
+        const ay = session.end === 'a' ? py : session.fixedY;
+        const bx = session.end === 'a' ? session.fixedX : px;
+        const by = session.end === 'a' ? session.fixedY : py;
+        const vdx = bx - ax;
+        const vdy = by - ay;
+        const nextW = Math.max(150, Math.round(Math.hypot(vdx, vdy)));
+        const nextRotDeg = Math.round((Math.atan2(vdy, vdx) * 180) / Math.PI);
+        const cx = (ax + bx) / 2;
+        const cy = (ay + by) / 2;
+        const thick = Math.max(50, Math.min(500, session.thicknessMm));
+        const updated: RoomObstacle = {
+          ...sourceObs,
+          xMm: Math.round(cx - nextW / 2),
+          yMm: Math.round(cy - thick / 2),
+          widthMm: nextW,
+          depthMm: thick,
+          wallThicknessMm: thick,
+          rotationDeg: nextRotDeg,
+        };
+        dragDraftRef.current = updated;
+        setDragDraft(updated);
+        return;
+      }
+
       const dx = pt.x - session.startSvgX;
       const dy = pt.y - session.startSvgY;
+
+      if (session.kind === 'vertex') {
+        const vStep = e.altKey ? 5 : Math.max(10, snapMm);
+        let nx = snapValue(pt.x, vStep);
+        let ny = snapValue(pt.y, vStep);
+        if (e.shiftKey && session.baseVertices.length >= 3) {
+          const prev = session.baseVertices[(session.vertexIndex - 1 + session.baseVertices.length) % session.baseVertices.length];
+          const next = session.baseVertices[(session.vertexIndex + 1) % session.baseVertices.length];
+          if (Math.abs(nx - prev.x) < 120) nx = prev.x;
+          else if (Math.abs(nx - next.x) < 120) nx = next.x;
+          if (Math.abs(ny - prev.y) < 120) ny = prev.y;
+          else if (Math.abs(ny - next.y) < 120) ny = next.y;
+        }
+        const nextVerts = session.baseVertices.map((v, idx) =>
+          idx === session.vertexIndex ? { x: Math.round(nx), y: Math.round(ny) } : { ...v }
+        );
+        const minX = Math.min(...nextVerts.map((v) => v.x));
+        const maxX = Math.max(...nextVerts.map((v) => v.x));
+        const minY = Math.min(...nextVerts.map((v) => v.y));
+        const maxY = Math.max(...nextVerts.map((v) => v.y));
+        const draft: WallDragDraft = {
+          shape: 'custom',
+          lengthMm: Math.max(MIN_ROOM_MM, Math.round(maxX - minX)),
+          widthMm: Math.max(MIN_ROOM_MM, Math.round(maxY - minY)),
+          cutLengthMm: room.cutLengthMm,
+          cutWidthMm: room.cutWidthMm,
+          curvedWalls: room.curvedWalls,
+          customVertices: nextVerts,
+          customWallBulges: session.baseBulges,
+          shiftObsX: 0,
+          shiftObsY: 0,
+        };
+        wallDraftRef.current = draft;
+        setWallDraft(draft);
+        return;
+      }
+
+      if (session.kind === 'custom-edge') {
+        const vStep = e.altKey ? 10 : Math.max(10, snapMm);
+        const sdx = snapValue(dx, vStep);
+        const sdy = snapValue(dy, vStep);
+        const n = session.baseVertices.length;
+        const i1 = session.edgeIndex;
+        const i2 = (session.edgeIndex + 1) % n;
+        const nextVerts = session.baseVertices.map((v, idx) =>
+          idx === i1 || idx === i2 ? { x: Math.round(v.x + sdx), y: Math.round(v.y + sdy) } : { ...v }
+        );
+        const minX = Math.min(...nextVerts.map((v) => v.x));
+        const maxX = Math.max(...nextVerts.map((v) => v.x));
+        const minY = Math.min(...nextVerts.map((v) => v.y));
+        const maxY = Math.max(...nextVerts.map((v) => v.y));
+        const draft: WallDragDraft = {
+          shape: 'custom',
+          lengthMm: Math.max(MIN_ROOM_MM, Math.round(maxX - minX)),
+          widthMm: Math.max(MIN_ROOM_MM, Math.round(maxY - minY)),
+          cutLengthMm: room.cutLengthMm,
+          cutWidthMm: room.cutWidthMm,
+          curvedWalls: room.curvedWalls,
+          customVertices: nextVerts,
+          customWallBulges: session.baseBulges,
+          shiftObsX: 0,
+          shiftObsY: 0,
+        };
+        wallDraftRef.current = draft;
+        setWallDraft(draft);
+        return;
+      }
 
       if (session.kind === 'opening') {
         const sourceOp = openings.find((o) => o.id === session.openingId);
         if (!sourceOp) return;
         const opStep = e.altKey ? 10 : Math.max(25, snapMm);
         const currentSide = openingDraftRef.current?.side ?? session.origSide;
-        const proj = projectOpeningOntoWalls(geomRef.current, pt, session.widthMm, currentSide);
+        const currentEdgeIndex = openingDraftRef.current?.edgeIndex ?? session.origEdgeIndex;
+        const proj = projectOpeningOntoWalls(
+          geomRef.current,
+          pt,
+          session.widthMm,
+          currentSide,
+          currentEdgeIndex
+        );
 
-        if (proj && proj.side !== session.origSide) {
+        if (
+          proj &&
+          (proj.edgeIndex !== session.origEdgeIndex || proj.side !== session.origSide)
+        ) {
           const nextW = proj.clampedWidthMm;
           const maxOffset = Math.max(0, proj.wallMaxSpanMm - nextW);
           const nextOffset = Math.max(
@@ -266,6 +477,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           const nextOp: WallOpening = {
             ...sourceOp,
             side: proj.side,
+            edgeIndex: proj.edgeIndex,
             widthMm: Math.round(nextW),
             offsetMm: Math.round(nextOffset),
           };
@@ -280,6 +492,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
         const nextOp: WallOpening = {
           ...sourceOp,
           side: session.origSide,
+          edgeIndex: session.origEdgeIndex,
           widthMm: session.widthMm,
           offsetMm: Math.round(nextOffset),
         };
@@ -335,6 +548,28 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
         let nextBulge = snapValue(session.origBulgeMm + deltaNormal, curveStep);
         if (Math.abs(nextBulge) < 40) nextBulge = 0;
         nextBulge = Math.max(-session.maxInwardMm, Math.min(session.maxOutwardMm, nextBulge));
+
+        if (room.shape === 'custom') {
+          const baseVerts = getDefaultCustomVerticesForRoom(room);
+          const baseBulges = [...getDefaultCustomBulgesForRoom(room)];
+          while (baseBulges.length < baseVerts.length) baseBulges.push(0);
+          baseBulges[session.edgeIndex] = Math.round(nextBulge);
+          const draft: WallDragDraft = {
+            shape: 'custom',
+            lengthMm: room.lengthMm,
+            widthMm: room.widthMm,
+            cutLengthMm: room.cutLengthMm,
+            cutWidthMm: room.cutWidthMm,
+            customVertices: baseVerts,
+            customWallBulges: baseBulges,
+            shiftObsX: 0,
+            shiftObsY: 0,
+          };
+          wallDraftRef.current = draft;
+          setWallDraft(draft);
+          return;
+        }
+
         const nextCurvedWalls: CurvedWallsMap = {
           ...(room.curvedWalls || {}),
           [session.side]: Math.round(nextBulge),
@@ -411,11 +646,11 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       const { origX, origY, origW, origD, origRotDeg, mode, isRoundLock } = session;
       const sourceObs = obstacles.find((o) => o.id === session.obsId);
       if (!sourceObs) return;
-      const isAbbasso = sourceObs.type === 'abbasso';
-      const bMinX = isAbbasso ? Math.round(geom.bounds.minX) : 0;
-      const bMaxX = isAbbasso ? Math.round(geom.bounds.maxX) : Math.max(600, room.lengthMm);
-      const bMinY = isAbbasso ? Math.round(geom.bounds.minY) : 0;
-      const bMaxY = isAbbasso ? Math.round(geom.bounds.maxY) : Math.max(600, room.widthMm);
+      const isAbbassoOrMuro = sourceObs.type === 'abbasso' || sourceObs.type === 'muro';
+      const bMinX = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minX)) : 0;
+      const bMaxX = isAbbassoOrMuro ? Math.round(Math.max(room.lengthMm, geom.bounds.maxX)) : Math.max(600, room.lengthMm);
+      const bMinY = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minY)) : 0;
+      const bMaxY = isAbbassoOrMuro ? Math.round(Math.max(room.widthMm, geom.bounds.maxY)) : Math.max(600, room.widthMm);
 
       if (mode === 'rotate') {
         const cx = origX + origW / 2;
@@ -514,34 +749,110 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       const session = dragRef.current;
       const obsDraft = dragDraftRef.current;
       const wDraft = wallDraftRef.current;
+      const dwDraft = drawWallDraftRef.current;
       const ominoDraft = observerDraftRef.current;
       const opDraft = openingDraftRef.current;
       dragRef.current = null;
       dragDraftRef.current = null;
       wallDraftRef.current = null;
+      drawWallDraftRef.current = null;
       observerDraftRef.current = null;
       openingDraftRef.current = null;
       setDragDraft(null);
       setWallDraft(null);
+      setDrawWallDraft(null);
       setObserverDraft(null);
       setOpeningDraft(null);
+
+      if (session?.kind === 'draw-wall' && dwDraft && onUpdateRoom) {
+        const dxW = dwDraft.x2 - dwDraft.x1;
+        const dyW = dwDraft.y2 - dwDraft.y1;
+        const len = Math.round(Math.hypot(dxW, dyW));
+        if (len >= 150) {
+          const rotDeg = Math.round((Math.atan2(dyW, dxW) * 180) / Math.PI);
+          const cx = (dwDraft.x1 + dwDraft.x2) / 2;
+          const cy = (dwDraft.y1 + dwDraft.y2) / 2;
+          const thick = dwDraft.thicknessMm || 150;
+          const count = obstacles.filter((o) => o.type === 'muro').length + 1;
+          const newWall: RoomObstacle = {
+            id: `obs-${Date.now()}`,
+            type: 'muro',
+            shape: 'rect',
+            label: `Muro ${count}`,
+            xMm: Math.round(cx - len / 2),
+            yMm: Math.round(cy - thick / 2),
+            widthMm: len,
+            depthMm: thick,
+            wallThicknessMm: thick,
+            rotationDeg: rotDeg,
+          };
+          onUpdateRoom({ obstacles: [...obstacles, newWall] });
+          onSelectObstacle?.(newWall.id);
+          onSelectOpening?.(null);
+        }
+        return;
+      }
 
       if (session?.kind === 'opening' && opDraft && onUpdateOpening) {
         onUpdateOpening(session.openingId, {
           side: opDraft.side,
+          edgeIndex: opDraft.edgeIndex,
           offsetMm: opDraft.offsetMm,
           widthMm: opDraft.widthMm,
         });
       } else if (session?.kind === 'observer' && ominoDraft && onUpdateRoom) {
         onUpdateRoom({ observer: ominoDraft });
-      } else if (session?.kind === 'obstacle' && obsDraft && onUpdateObstacle) {
+      } else if (
+        (session?.kind === 'obstacle' || session?.kind === 'wall-endpoint') &&
+        obsDraft &&
+        onUpdateObstacle
+      ) {
         onUpdateObstacle(session.obsId, {
           xMm: obsDraft.xMm,
           yMm: obsDraft.yMm,
           widthMm: obsDraft.widthMm,
           depthMm: obsDraft.depthMm,
+          wallThicknessMm: obsDraft.wallThicknessMm,
           rotationDeg: obsDraft.rotationDeg,
         });
+      } else if (
+        (session?.kind === 'vertex' || session?.kind === 'custom-edge') &&
+        wDraft &&
+        wDraft.customVertices &&
+        onUpdateRoom
+      ) {
+        const minX = Math.min(...wDraft.customVertices.map((v) => v.x));
+        const minY = Math.min(...wDraft.customVertices.map((v) => v.y));
+        const shiftX = minX < 0 ? Math.round(-minX) : 0;
+        const shiftY = minY < 0 ? Math.round(-minY) : 0;
+        const shiftedVerts = wDraft.customVertices.map((v) => ({
+          x: Math.round(v.x + shiftX),
+          y: Math.round(v.y + shiftY),
+        }));
+        const maxX = Math.max(...shiftedVerts.map((v) => v.x));
+        const maxY = Math.max(...shiftedVerts.map((v) => v.y));
+        const patch: Partial<RoomConfig> = {
+          shape: 'custom',
+          lengthMm: Math.max(MIN_ROOM_MM, Math.round(maxX)),
+          widthMm: Math.max(MIN_ROOM_MM, Math.round(maxY)),
+          customVertices: shiftedVerts,
+          customWallBulges: wDraft.customWallBulges,
+        };
+        if (shiftX !== 0 || shiftY !== 0) {
+          patch.obstacles = obstacles.map((o) => ({
+            ...o,
+            xMm: Math.round(o.xMm + shiftX),
+            yMm: Math.round(o.yMm + shiftY),
+          }));
+          if (room.observer) {
+            patch.observer = {
+              ...room.observer,
+              xMm: Math.round(room.observer.xMm + shiftX),
+              yMm: Math.round(room.observer.yMm + shiftY),
+            };
+          }
+        }
+        onUpdateRoom(patch);
       } else if ((session?.kind === 'wall' || session?.kind === 'curve') && wDraft && onUpdateRoom) {
         const patch: Partial<RoomConfig> = {
           lengthMm: wDraft.lengthMm,
@@ -549,6 +860,12 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           cutLengthMm: wDraft.cutLengthMm,
           cutWidthMm: wDraft.cutWidthMm,
         };
+        if (wDraft.customVertices !== undefined) {
+          patch.customVertices = wDraft.customVertices;
+        }
+        if (wDraft.customWallBulges !== undefined) {
+          patch.customWallBulges = wDraft.customWallBulges;
+        }
         if (wDraft.curvedWalls !== undefined) {
           patch.curvedWalls = wDraft.curvedWalls;
         }
@@ -571,7 +888,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
     };
-  }, [canEditObstacles, canEditWalls, geom.bounds.maxX, geom.bounds.maxY, geom.bounds.minX, geom.bounds.minY, obstacles, openings, onUpdateObstacle, onUpdateOpening, onUpdateRoom, room.curvedWalls, room.cutCorner, room.cutLengthMm, room.cutWidthMm, room.lengthMm, room.observer, room.shape, room.widthMm, snapMm]);
+  }, [canEditObstacles, canEditWalls, geom.bounds.maxX, geom.bounds.maxY, geom.bounds.minX, geom.bounds.minY, obstacles, onSelectObstacle, onSelectOpening, openings, onUpdateObstacle, onUpdateOpening, onUpdateRoom, room, snapMm]);
 
   const startObstacleDrag = (
     e: React.PointerEvent<SVGElement>,
@@ -594,11 +911,11 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     const pt = getSvgCoords(e.clientX, e.clientY);
     if (!pt) return;
 
-    const isAbbasso = obs.type === 'abbasso';
-    const bMinX = isAbbasso ? Math.round(geom.bounds.minX) : 0;
-    const bMaxX = isAbbasso ? Math.round(geom.bounds.maxX) : Lx;
-    const bMinY = isAbbasso ? Math.round(geom.bounds.minY) : 0;
-    const bMaxY = isAbbasso ? Math.round(geom.bounds.maxY) : Ly;
+    const isAbbassoOrMuro = obs.type === 'abbasso' || obs.type === 'muro';
+    const bMinX = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minX)) : 0;
+    const bMaxX = isAbbassoOrMuro ? Math.round(Math.max(Lx, geom.bounds.maxX)) : Lx;
+    const bMinY = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minY)) : 0;
+    const bMaxY = isAbbassoOrMuro ? Math.round(Math.max(Ly, geom.bounds.maxY)) : Ly;
 
     const clampedX = Math.max(bMinX, Math.min(bMaxX - MIN_OBS_MM, obs.xMm));
     const clampedY = Math.max(bMinY, Math.min(bMaxY - MIN_OBS_MM, obs.yMm));
@@ -638,6 +955,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
 
     onSelectOpening?.(op.id);
     onSelectObstacle?.(null);
+    setSelectedVertexIdx(null);
     if (!onUpdateOpening) return;
 
     const pt = getSvgCoords(e.clientX, e.clientY);
@@ -647,6 +965,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       kind: 'opening',
       openingId: op.id,
       origSide: op.side,
+      origEdgeIndex: op.edgeIndex,
       tx,
       ty,
       startSvgX: pt.x,
@@ -663,6 +982,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     e.preventDefault();
     onSelectObstacle?.(null);
     onSelectOpening?.(null);
+    setSelectedVertexIdx(null);
 
     const pt = getSvgCoords(e.clientX, e.clientY);
     if (!pt) return;
@@ -679,9 +999,147 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     };
   };
 
+  const handleDeletePolygonVertex = (vertexIdx: number) => {
+    if (!canEditWalls || !onUpdateRoom || room.shape !== 'custom') return;
+    const verts = ensureClockwiseVertices(getDefaultCustomVerticesForRoom(room));
+    if (verts.length <= 3) return;
+    const bulges = [...getDefaultCustomBulgesForRoom(room)];
+    while (bulges.length < verts.length) bulges.push(0);
+    const nextVerts = verts.filter((_, i) => i !== vertexIdx);
+    const nextBulges = bulges.filter((_, i) => i !== vertexIdx);
+    const minX = Math.min(...nextVerts.map((v) => v.x));
+    const maxX = Math.max(...nextVerts.map((v) => v.x));
+    const minY = Math.min(...nextVerts.map((v) => v.y));
+    const maxY = Math.max(...nextVerts.map((v) => v.y));
+    onUpdateRoom({
+      shape: 'custom',
+      lengthMm: Math.max(MIN_ROOM_MM, Math.round(maxX - minX)),
+      widthMm: Math.max(MIN_ROOM_MM, Math.round(maxY - minY)),
+      customVertices: nextVerts,
+      customWallBulges: nextBulges,
+    });
+    setSelectedVertexIdx(null);
+  };
+
+  const handleSplitCustomEdge = (edgeIndex: number) => {
+    if (!canEditWalls || !onUpdateRoom) return;
+    const baseVerts =
+      room.shape === 'custom'
+        ? ensureClockwiseVertices(getDefaultCustomVerticesForRoom(room))
+        : getDefaultCustomVerticesForRoom(room);
+    const baseBulges = [...getDefaultCustomBulgesForRoom(room)];
+    while (baseBulges.length < baseVerts.length) baseBulges.push(0);
+    const a = baseVerts[edgeIndex];
+    const b = baseVerts[(edgeIndex + 1) % baseVerts.length];
+    if (!a || !b) return;
+    const mid: Point2D = {
+      x: Math.round((a.x + b.x) / 2),
+      y: Math.round((a.y + b.y) / 2),
+    };
+    const nextVerts = [
+      ...baseVerts.slice(0, edgeIndex + 1),
+      mid,
+      ...baseVerts.slice(edgeIndex + 1),
+    ];
+    const nextBulges = [
+      ...baseBulges.slice(0, edgeIndex + 1),
+      0,
+      ...baseBulges.slice(edgeIndex + 1),
+    ];
+    nextBulges[edgeIndex] = 0;
+    onUpdateRoom({
+      shape: 'custom',
+      customVertices: nextVerts,
+      customWallBulges: nextBulges,
+    });
+    setSelectedVertexIdx(edgeIndex + 1);
+  };
+
+  const startVertexDrag = (
+    e: React.PointerEvent<SVGElement>,
+    vertexIndex: number,
+    baseVertices: Point2D[],
+    baseBulges: number[]
+  ) => {
+    if (!canEditWalls) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (activeTool === 'delete-obj' && room.shape === 'custom') {
+      handleDeletePolygonVertex(vertexIndex);
+      return;
+    }
+    onSelectObstacle?.(null);
+    onSelectOpening?.(null);
+    setSelectedVertexIdx(vertexIndex);
+
+    const pt = getSvgCoords(e.clientX, e.clientY);
+    if (!pt) return;
+
+    dragRef.current = {
+      kind: 'vertex',
+      vertexIndex,
+      startSvgX: pt.x,
+      startSvgY: pt.y,
+      baseVertices: baseVertices.map((v) => ({ ...v })),
+      baseBulges: [...baseBulges],
+    };
+  };
+
+  const startCustomEdgeDrag = (
+    e: React.PointerEvent<SVGElement>,
+    edgeIndex: number,
+    baseVertices: Point2D[],
+    baseBulges: number[]
+  ) => {
+    if (!canEditWalls) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onSelectObstacle?.(null);
+    onSelectOpening?.(null);
+    setSelectedVertexIdx(null);
+
+    const pt = getSvgCoords(e.clientX, e.clientY);
+    if (!pt) return;
+
+    dragRef.current = {
+      kind: 'custom-edge',
+      edgeIndex,
+      startSvgX: pt.x,
+      startSvgY: pt.y,
+      baseVertices: baseVertices.map((v) => ({ ...v })),
+      baseBulges: [...baseBulges],
+    };
+  };
+
+  const startWallEndpointDrag = (
+    e: React.PointerEvent<SVGElement>,
+    obs: RoomObstacle,
+    end: 'a' | 'b',
+    fixedX: number,
+    fixedY: number,
+    thicknessMm: number
+  ) => {
+    if (!canEditObstacles) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onSelectObstacle?.(obs.id);
+    onSelectOpening?.(null);
+    setSelectedVertexIdx(null);
+
+    dragRef.current = {
+      kind: 'wall-endpoint',
+      obsId: obs.id,
+      end,
+      fixedX,
+      fixedY,
+      thicknessMm,
+    };
+  };
+
   const startCurveDrag = (
     e: React.PointerEvent<SVGElement>,
     side: OuterWallSide,
+    edgeIndex: number,
     outNx: number,
     outNy: number,
     origBulgeMm: number,
@@ -693,6 +1151,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     e.preventDefault();
     onSelectObstacle?.(null);
     onSelectOpening?.(null);
+    setSelectedVertexIdx(null);
 
     const pt = getSvgCoords(e.clientX, e.clientY);
     if (!pt) return;
@@ -700,6 +1159,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     dragRef.current = {
       kind: 'curve',
       side,
+      edgeIndex,
       outNx,
       outNy,
       startSvgX: pt.x,
@@ -766,7 +1226,14 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
   };
 
   const handleCellClick = (row: number, col: number, isFull: boolean, hasFixture: boolean) => {
-    if (printMode || !onToggleFixture || !isFull || activeTool === 'select') return;
+    if (
+      printMode ||
+      !onToggleFixture ||
+      !isFull ||
+      activeTool === 'select' ||
+      activeTool === 'draw-wall'
+    )
+      return;
     if (activeTool === 'delete-obj') {
       if (hasFixture) onToggleFixture(row, col, 'erase');
       return;
@@ -779,7 +1246,17 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     const targetTag = (e.target as HTMLElement | null)?.tagName;
     if (targetTag === 'INPUT' || targetTag === 'SELECT' || targetTag === 'TEXTAREA') return;
 
+    if (e.key === 'Escape' && activeTool === 'draw-wall') {
+      setActiveTool('select');
+      return;
+    }
+
     if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (selectedVertexIdx !== null && room.shape === 'custom') {
+        e.preventDefault();
+        handleDeletePolygonVertex(selectedVertexIdx);
+        return;
+      }
       if (selectedObstacleId && onDeleteObstacle) {
         e.preventDefault();
         onDeleteObstacle(selectedObstacleId);
@@ -822,11 +1299,11 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     else if (e.key === 'ArrowDown') dy = step;
     else return;
 
-    const isAbbasso = obs.type === 'abbasso';
-    const bMinX = isAbbasso ? Math.round(geom.bounds.minX) : 0;
-    const bMaxX = isAbbasso ? Math.round(geom.bounds.maxX) : Lx;
-    const bMinY = isAbbasso ? Math.round(geom.bounds.minY) : 0;
-    const bMaxY = isAbbasso ? Math.round(geom.bounds.maxY) : Ly;
+    const isAbbassoOrMuro = obs.type === 'abbasso' || obs.type === 'muro';
+    const bMinX = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minX)) : 0;
+    const bMaxX = isAbbassoOrMuro ? Math.round(Math.max(Lx, geom.bounds.maxX)) : Lx;
+    const bMinY = isAbbassoOrMuro ? Math.round(Math.min(0, geom.bounds.minY)) : 0;
+    const bMaxY = isAbbassoOrMuro ? Math.round(Math.max(Ly, geom.bounds.maxY)) : Ly;
 
     e.preventDefault();
     const nextX = Math.max(bMinX, Math.min(bMaxX - obs.widthMm, obs.xMm + dx));
@@ -841,6 +1318,15 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
             id: 'select' as ToolMode,
             label: 'Sposta / Ridim.',
             icon: <MousePointer2 className="w-3.5 h-3.5" />,
+          },
+        ]
+      : []),
+    ...(canEditObstacles && canEditWalls
+      ? [
+          {
+            id: 'draw-wall' as ToolMode,
+            label: 'Disegna Muro',
+            icon: <PenTool className="w-3.5 h-3.5" />,
           },
         ]
       : []),
@@ -860,12 +1346,38 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       : []),
   ];
 
+  const getWallEndpoints = (obs: RoomObstacle, x: number, y: number, w: number, d: number) => {
+    const cx = x + w / 2;
+    const cy = y + d / 2;
+    const rad = ((obs.rotationDeg || 0) * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    if (w >= d) {
+      const hx = w / 2;
+      return {
+        ax: cx - hx * cos,
+        ay: cy - hx * sin,
+        bx: cx + hx * cos,
+        by: cy + hx * sin,
+        thickness: Math.max(50, Math.min(500, d)),
+      };
+    }
+    const hy = d / 2;
+    return {
+      ax: cx + hy * sin,
+      ay: cy - hy * cos,
+      bx: cx - hy * sin,
+      by: cy + hy * cos,
+      thickness: Math.max(50, Math.min(500, w)),
+    };
+  };
+
   const getObstacleBounds = (obs: RoomObstacle) => {
-    const isAbbasso = obs.type === 'abbasso';
-    const bMinX = isAbbasso ? geom.bounds.minX : 0;
-    const bMaxX = isAbbasso ? geom.bounds.maxX : Lx;
-    const bMinY = isAbbasso ? geom.bounds.minY : 0;
-    const bMaxY = isAbbasso ? geom.bounds.maxY : Ly;
+    const isAbbassoOrMuro = obs.type === 'abbasso' || obs.type === 'muro';
+    const bMinX = isAbbassoOrMuro ? Math.min(0, geom.bounds.minX) : 0;
+    const bMaxX = isAbbassoOrMuro ? Math.max(Lx, geom.bounds.maxX) : Lx;
+    const bMinY = isAbbassoOrMuro ? Math.min(0, geom.bounds.minY) : 0;
+    const bMaxY = isAbbassoOrMuro ? Math.max(Ly, geom.bounds.maxY) : Ly;
     const rawX = wallDraft ? obs.xMm + wallDraft.shiftObsX : obs.xMm;
     const rawY = wallDraft ? obs.yMm + wallDraft.shiftObsY : obs.yMm;
     const x = Math.max(bMinX, Math.min(bMaxX, rawX));
@@ -1268,6 +1780,9 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     const badgeX = Math.max(0, Math.min(Lx - badgeW, x + w / 2 - badgeW / 2));
     const badgeY = y > 460 ? y - 410 : y + d + 90;
 
+    const isLinearMuro = obs.type === 'muro' && obs.shape !== 'round';
+    const wallEndpoints = isLinearMuro ? getWallEndpoints(obs, x, y, w, d) : null;
+
     return (
       <g>
         {dragDraft && (
@@ -1288,6 +1803,60 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           strokeDasharray="45 25"
           className="pointer-events-none"
         />
+
+        {/* Endpoint Stretch & Angle Handles for Linear Internal Walls */}
+        {wallEndpoints && (
+          <g>
+            <line
+              x1={wallEndpoints.ax}
+              y1={wallEndpoints.ay}
+              x2={wallEndpoints.bx}
+              y2={wallEndpoints.by}
+              stroke="#0284C7"
+              strokeWidth={14}
+              strokeDasharray="36 22"
+              className="pointer-events-none"
+            />
+            <circle
+              cx={wallEndpoints.ax}
+              cy={wallEndpoints.ay}
+              r={72}
+              fill="#0EA5E9"
+              stroke="#FFFFFF"
+              strokeWidth={22}
+              style={{ cursor: 'crosshair' }}
+              onPointerDown={(e) =>
+                startWallEndpointDrag(
+                  e,
+                  obs,
+                  'a',
+                  wallEndpoints.bx,
+                  wallEndpoints.by,
+                  wallEndpoints.thickness
+                )
+              }
+            />
+            <circle
+              cx={wallEndpoints.bx}
+              cy={wallEndpoints.by}
+              r={72}
+              fill="#0EA5E9"
+              stroke="#FFFFFF"
+              strokeWidth={22}
+              style={{ cursor: 'crosshair' }}
+              onPointerDown={(e) =>
+                startWallEndpointDrag(
+                  e,
+                  obs,
+                  'b',
+                  wallEndpoints.ax,
+                  wallEndpoints.ay,
+                  wallEndpoints.thickness
+                )
+              }
+            />
+          </g>
+        )}
 
         {/* Free Rotation Handle for Internal Walls (linear or curved) */}
         {obs.type === 'muro' && (
@@ -1391,10 +1960,37 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     );
   };
 
-  // Interactive Perimeter Wall & Curve Handles
+  // Interactive Perimeter Wall, Vertex & Curve Handles
   const renderInteractivePerimeterWalls = () => {
     if (!canEditWalls) return null;
     const corner = room.cutCorner || 'top-right';
+    const isCustom = activeShape === 'custom';
+    const curVertices =
+      activeCustomVertices && activeCustomVertices.length >= 3
+        ? isCustom
+          ? activeCustomVertices
+          : ensureClockwiseVertices(activeCustomVertices)
+        : getDefaultCustomVerticesForRoom({
+            ...room,
+            shape: activeShape,
+            lengthMm: Lx,
+            widthMm: Ly,
+            cutLengthMm: activeCutLx,
+            cutWidthMm: activeCutLy,
+          });
+    const curBulges =
+      activeCustomBulges && activeCustomBulges.length >= curVertices.length
+        ? activeCustomBulges.slice(0, curVertices.length)
+        : getDefaultCustomBulgesForRoom({
+            ...room,
+            shape: activeShape,
+            lengthMm: Lx,
+            widthMm: Ly,
+            cutLengthMm: activeCutLx,
+            cutWidthMm: activeCutLy,
+            curvedWalls: activeCurvedWalls,
+          });
+
     const wallSpecs: Array<{
       id: PerimeterWallEdge;
       x1: number;
@@ -1404,99 +2000,144 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       cursor: string;
     }> = [];
 
-    if (room.shape === 'rect') {
-      wallSpecs.push(
-        { id: 'north', x1: 0, y1: 0, x2: Lx, y2: 0, cursor: 'ns-resize' },
-        { id: 'east', x1: Lx, y1: 0, x2: Lx, y2: Ly, cursor: 'ew-resize' },
-        { id: 'south', x1: Lx, y1: Ly, x2: 0, y2: Ly, cursor: 'ns-resize' },
-        { id: 'west', x1: 0, y1: Ly, x2: 0, y2: 0, cursor: 'ew-resize' }
-      );
-    } else {
-      const cx = Math.min(Math.max(300, activeCutLx), Lx - 600);
-      const cy = Math.min(Math.max(300, activeCutLy), Ly - 600);
-      if (corner === 'top-right') {
-        wallSpecs.push(
-          { id: 'north', x1: 0, y1: 0, x2: Lx - cx, y2: 0, cursor: 'ns-resize' },
-          { id: 'cut-v', x1: Lx - cx, y1: 0, x2: Lx - cx, y2: cy, cursor: 'ew-resize' },
-          { id: 'cut-h', x1: Lx - cx, y1: cy, x2: Lx, y2: cy, cursor: 'ns-resize' },
-          { id: 'east', x1: Lx, y1: cy, x2: Lx, y2: Ly, cursor: 'ew-resize' },
-          { id: 'south', x1: Lx, y1: Ly, x2: 0, y2: Ly, cursor: 'ns-resize' },
-          { id: 'west', x1: 0, y1: Ly, x2: 0, y2: 0, cursor: 'ew-resize' }
-        );
-      } else if (corner === 'top-left') {
-        wallSpecs.push(
-          { id: 'north', x1: cx, y1: 0, x2: Lx, y2: 0, cursor: 'ns-resize' },
-          { id: 'east', x1: Lx, y1: 0, x2: Lx, y2: Ly, cursor: 'ew-resize' },
-          { id: 'south', x1: Lx, y1: Ly, x2: 0, y2: Ly, cursor: 'ns-resize' },
-          { id: 'west', x1: 0, y1: Ly, x2: 0, y2: cy, cursor: 'ew-resize' },
-          { id: 'cut-h', x1: 0, y1: cy, x2: cx, y2: cy, cursor: 'ns-resize' },
-          { id: 'cut-v', x1: cx, y1: cy, x2: cx, y2: 0, cursor: 'ew-resize' }
-        );
-      } else if (corner === 'bottom-right') {
+    if (!isCustom) {
+      if (activeShape === 'rect') {
         wallSpecs.push(
           { id: 'north', x1: 0, y1: 0, x2: Lx, y2: 0, cursor: 'ns-resize' },
-          { id: 'east', x1: Lx, y1: 0, x2: Lx, y2: Ly - cy, cursor: 'ew-resize' },
-          { id: 'cut-h', x1: Lx, y1: Ly - cy, x2: Lx - cx, y2: Ly - cy, cursor: 'ns-resize' },
-          { id: 'cut-v', x1: Lx - cx, y1: Ly - cy, x2: Lx - cx, y2: Ly, cursor: 'ew-resize' },
-          { id: 'south', x1: Lx - cx, y1: Ly, x2: 0, y2: Ly, cursor: 'ns-resize' },
+          { id: 'east', x1: Lx, y1: 0, x2: Lx, y2: Ly, cursor: 'ew-resize' },
+          { id: 'south', x1: Lx, y1: Ly, x2: 0, y2: Ly, cursor: 'ns-resize' },
           { id: 'west', x1: 0, y1: Ly, x2: 0, y2: 0, cursor: 'ew-resize' }
         );
       } else {
-        wallSpecs.push(
-          { id: 'north', x1: 0, y1: 0, x2: Lx, y2: 0, cursor: 'ns-resize' },
-          { id: 'east', x1: Lx, y1: 0, x2: Lx, y2: Ly, cursor: 'ew-resize' },
-          { id: 'south', x1: Lx, y1: Ly, x2: cx, y2: Ly, cursor: 'ns-resize' },
-          { id: 'cut-v', x1: cx, y1: Ly, x2: cx, y2: Ly - cy, cursor: 'ew-resize' },
-          { id: 'cut-h', x1: cx, y1: Ly - cy, x2: 0, y2: Ly - cy, cursor: 'ns-resize' },
-          { id: 'west', x1: 0, y1: Ly - cy, x2: 0, y2: 0, cursor: 'ew-resize' }
-        );
+        const cx = Math.min(Math.max(300, activeCutLx), Lx - 600);
+        const cy = Math.min(Math.max(300, activeCutLy), Ly - 600);
+        if (corner === 'top-right') {
+          wallSpecs.push(
+            { id: 'north', x1: 0, y1: 0, x2: Lx - cx, y2: 0, cursor: 'ns-resize' },
+            { id: 'cut-v', x1: Lx - cx, y1: 0, x2: Lx - cx, y2: cy, cursor: 'ew-resize' },
+            { id: 'cut-h', x1: Lx - cx, y1: cy, x2: Lx, y2: cy, cursor: 'ns-resize' },
+            { id: 'east', x1: Lx, y1: cy, x2: Lx, y2: Ly, cursor: 'ew-resize' },
+            { id: 'south', x1: Lx, y1: Ly, x2: 0, y2: Ly, cursor: 'ns-resize' },
+            { id: 'west', x1: 0, y1: Ly, x2: 0, y2: 0, cursor: 'ew-resize' }
+          );
+        } else if (corner === 'top-left') {
+          wallSpecs.push(
+            { id: 'north', x1: cx, y1: 0, x2: Lx, y2: 0, cursor: 'ns-resize' },
+            { id: 'east', x1: Lx, y1: 0, x2: Lx, y2: Ly, cursor: 'ew-resize' },
+            { id: 'south', x1: Lx, y1: Ly, x2: 0, y2: Ly, cursor: 'ns-resize' },
+            { id: 'west', x1: 0, y1: Ly, x2: 0, y2: cy, cursor: 'ew-resize' },
+            { id: 'cut-h', x1: 0, y1: cy, x2: cx, y2: cy, cursor: 'ns-resize' },
+            { id: 'cut-v', x1: cx, y1: cy, x2: cx, y2: 0, cursor: 'ew-resize' }
+          );
+        } else if (corner === 'bottom-right') {
+          wallSpecs.push(
+            { id: 'north', x1: 0, y1: 0, x2: Lx, y2: 0, cursor: 'ns-resize' },
+            { id: 'east', x1: Lx, y1: 0, x2: Lx, y2: Ly - cy, cursor: 'ew-resize' },
+            { id: 'cut-h', x1: Lx, y1: Ly - cy, x2: Lx - cx, y2: Ly - cy, cursor: 'ns-resize' },
+            { id: 'cut-v', x1: Lx - cx, y1: Ly - cy, x2: Lx - cx, y2: Ly, cursor: 'ew-resize' },
+            { id: 'south', x1: Lx - cx, y1: Ly, x2: 0, y2: Ly, cursor: 'ns-resize' },
+            { id: 'west', x1: 0, y1: Ly, x2: 0, y2: 0, cursor: 'ew-resize' }
+          );
+        } else {
+          wallSpecs.push(
+            { id: 'north', x1: 0, y1: 0, x2: Lx, y2: 0, cursor: 'ns-resize' },
+            { id: 'east', x1: Lx, y1: 0, x2: Lx, y2: Ly, cursor: 'ew-resize' },
+            { id: 'south', x1: Lx, y1: Ly, x2: cx, y2: Ly, cursor: 'ns-resize' },
+            { id: 'cut-v', x1: cx, y1: Ly, x2: cx, y2: Ly - cy, cursor: 'ew-resize' },
+            { id: 'cut-h', x1: cx, y1: Ly - cy, x2: 0, y2: Ly - cy, cursor: 'ns-resize' },
+            { id: 'west', x1: 0, y1: Ly - cy, x2: 0, y2: 0, cursor: 'ew-resize' }
+          );
+        }
       }
     }
 
     return (
       <g>
-        {wallSpecs.map((w) => {
-          const isHot = hoveredWall === w.id;
-          return (
-            <g key={w.id}>
-              {isHot && (
+        {!isCustom &&
+          wallSpecs.map((w) => {
+            const isHot = hoveredWall === w.id;
+            return (
+              <g key={w.id}>
+                {isHot && (
+                  <line
+                    x1={w.x1}
+                    y1={w.y1}
+                    x2={w.x2}
+                    y2={w.y2}
+                    stroke="#2563EB"
+                    strokeWidth={56}
+                    strokeLinecap="round"
+                    className="pointer-events-none"
+                  />
+                )}
                 <line
                   x1={w.x1}
                   y1={w.y1}
                   x2={w.x2}
                   y2={w.y2}
-                  stroke="#2563EB"
-                  strokeWidth={56}
-                  strokeLinecap="round"
-                  className="pointer-events-none"
+                  stroke="transparent"
+                  strokeWidth={130}
+                  style={{ cursor: w.cursor }}
+                  onMouseEnter={() => setHoveredWall(w.id)}
+                  onMouseLeave={() => setHoveredWall((curr) => (curr === w.id ? null : curr))}
+                  onPointerDown={(e) => startWallDrag(e, w.id)}
                 />
-              )}
-              <line
-                x1={w.x1}
-                y1={w.y1}
-                x2={w.x2}
-                y2={w.y2}
-                stroke="transparent"
-                strokeWidth={130}
-                style={{ cursor: w.cursor }}
-                onMouseEnter={() => setHoveredWall(w.id)}
-                onMouseLeave={() => setHoveredWall((curr) => (curr === w.id ? null : curr))}
-                onPointerDown={(e) => startWallDrag(e, w.id)}
-              />
-            </g>
-          );
-        })}
+              </g>
+            );
+          })}
 
-        {/* Curve Apex Drag Handles for Outer Walls */}
+        {isCustom &&
+          geom.wallSpecs.map((spec) => {
+            const isHot = hoveredCustomEdgeIdx === spec.edgeIndex;
+            return (
+              <g key={`custom-edge-${spec.edgeIndex}`}>
+                {isHot && (
+                  <line
+                    x1={spec.a.x}
+                    y1={spec.a.y}
+                    x2={spec.b.x}
+                    y2={spec.b.y}
+                    stroke="#2563EB"
+                    strokeWidth={56}
+                    strokeLinecap="round"
+                    className="pointer-events-none"
+                  />
+                )}
+                <line
+                  x1={spec.a.x}
+                  y1={spec.a.y}
+                  x2={spec.b.x}
+                  y2={spec.b.y}
+                  stroke="transparent"
+                  strokeWidth={130}
+                  style={{ cursor: 'move' }}
+                  onMouseEnter={() => setHoveredCustomEdgeIdx(spec.edgeIndex)}
+                  onMouseLeave={() =>
+                    setHoveredCustomEdgeIdx((curr) => (curr === spec.edgeIndex ? null : curr))
+                  }
+                  onPointerDown={(e) =>
+                    startCustomEdgeDrag(e, spec.edgeIndex, curVertices, curBulges)
+                  }
+                />
+              </g>
+            );
+          })}
+
+        {/* Curve Apex Drag Handles & Midpoint Vertex Split (+) Handles */}
         {geom.wallSpecs.map((spec) => {
           const isCurved = Math.abs(spec.bulgeMm) >= 10;
-          const isHot = hoveredCurveSide === spec.side;
+          const curveKey = `${spec.edgeIndex}-${spec.side}`;
+          const isHot = hoveredCurveSide === curveKey;
           const midX = (spec.a.x + spec.b.x) / 2;
           const midY = (spec.a.y + spec.b.y) / 2;
-          const cursor = spec.side === 'top' || spec.side === 'bottom' ? 'ns-resize' : 'ew-resize';
+          const cursor =
+            Math.abs(spec.outNy) >= Math.abs(spec.outNx) ? 'ns-resize' : 'ew-resize';
+          const canSplit = isCustom && !isCurved && spec.chordMm >= 650 && !wallDraft;
+          const splitX = midX - spec.outNx * 130;
+          const splitY = midY - spec.outNy * 130;
 
           return (
-            <g key={`curve-${spec.side}`}>
+            <g key={`curve-${curveKey}`}>
               {isCurved && (
                 <>
                   <line
@@ -1529,12 +2170,15 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                 stroke={isCurved ? '#FFFFFF' : '#2563EB'}
                 strokeWidth={20}
                 style={{ cursor }}
-                onMouseEnter={() => setHoveredCurveSide(spec.side)}
-                onMouseLeave={() => setHoveredCurveSide((curr) => (curr === spec.side ? null : curr))}
+                onMouseEnter={() => setHoveredCurveSide(curveKey)}
+                onMouseLeave={() =>
+                  setHoveredCurveSide((curr) => (curr === curveKey ? null : curr))
+                }
                 onPointerDown={(e) =>
                   startCurveDrag(
                     e,
                     spec.side,
+                    spec.edgeIndex,
                     spec.outNx,
                     spec.outNy,
                     spec.bulgeMm,
@@ -1543,6 +2187,79 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                   )
                 }
               />
+              {canSplit && (
+                <g
+                  style={{ cursor: 'pointer' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    handleSplitCustomEdge(spec.edgeIndex);
+                  }}
+                >
+                  <title>Aggiungi vertice su questo lato</title>
+                  <circle
+                    cx={splitX}
+                    cy={splitY}
+                    r={44}
+                    fill="#F8FAFC"
+                    stroke="#0284C7"
+                    strokeWidth={16}
+                  />
+                  <line x1={splitX - 20} y1={splitY} x2={splitX + 20} y2={splitY} stroke="#0284C7" strokeWidth={14} strokeLinecap="round" />
+                  <line x1={splitX} y1={splitY - 20} x2={splitX} y2={splitY + 20} stroke="#0284C7" strokeWidth={14} strokeLinecap="round" />
+                </g>
+              )}
+            </g>
+          );
+        })}
+
+        {/* Perimeter Corner Vertex Handles (drag any corner to slant/reshape freely) */}
+        {curVertices.map((pt, idx) => {
+          const isHot = hoveredVertexIdx === idx;
+          const isSel = selectedVertexIdx === idx;
+          const showDelete = isCustom && isSel && curVertices.length > 3 && !wallDraft;
+          return (
+            <g key={`vertex-${idx}`}>
+              <circle
+                cx={pt.x}
+                cy={pt.y}
+                r={isSel || isHot ? 68 : isCustom ? 56 : 44}
+                fill={isSel ? '#0284C7' : isCustom ? '#FFFFFF' : '#F8FAFC'}
+                stroke={isSel ? '#FFFFFF' : '#0F172A'}
+                strokeWidth={20}
+                style={{ cursor: activeTool === 'delete-obj' && isCustom ? 'pointer' : 'grab' }}
+                onMouseEnter={() => setHoveredVertexIdx(idx)}
+                onMouseLeave={() => setHoveredVertexIdx((curr) => (curr === idx ? null : curr))}
+                onPointerDown={(e) => startVertexDrag(e, idx, curVertices, curBulges)}
+              />
+              {isCustom && (
+                <text
+                  x={pt.x - 105}
+                  y={pt.y - 90}
+                  textAnchor="middle"
+                  fontSize={100}
+                  fontWeight={700}
+                  fontFamily="JetBrains Mono, monospace"
+                  fill={isSel ? '#0284C7' : '#334155'}
+                  className="pointer-events-none"
+                >
+                  V{idx + 1}
+                </text>
+              )}
+              {showDelete && (
+                <g
+                  style={{ cursor: 'pointer' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    handleDeletePolygonVertex(idx);
+                  }}
+                >
+                  <circle cx={pt.x + 125} cy={pt.y - 125} r={74} fill="#DC2626" stroke="#FFFFFF" strokeWidth={18} />
+                  <line x1={pt.x + 99} y1={pt.y - 151} x2={pt.x + 151} y2={pt.y - 99} stroke="#FFFFFF" strokeWidth={20} strokeLinecap="round" />
+                  <line x1={pt.x + 151} y1={pt.y - 151} x2={pt.x + 99} y2={pt.y - 99} stroke="#FFFFFF" strokeWidth={20} strokeLinecap="round" />
+                </g>
+              )}
             </g>
           );
         })}
@@ -1550,7 +2267,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     );
   };
 
-  // Architectural Dimension Line Helper (supports all 4 outer sides + curved walls + every L-polygon edge)
+  // Architectural Dimension Line Helper (supports straight, vertical, diagonal, and curved walls)
   const renderDimensionSegment = (
     key: string,
     x1: number,
@@ -1571,7 +2288,10 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     const ly2 = y2 + ny * offset;
     const mx = (lx1 + lx2) / 2;
     const my = (ly1 + ly2) / 2;
-    const isVert = Math.abs(x2 - x1) < 1;
+    let angDeg = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+    if (angDeg > 90) angDeg -= 180;
+    if (angDeg <= -90) angDeg += 180;
+    const needsRotate = Math.abs(angDeg) > 1;
     const label = customLabel || `${(len / 1000).toFixed(2)} m (${Math.round(len)})`;
     const boxW = Math.max(760, label.length * 80);
 
@@ -1610,7 +2330,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
         <circle cx={lx1} cy={ly1} r={22} fill={isSecondary ? '#3B82F6' : '#64748B'} />
         <circle cx={lx2} cy={ly2} r={22} fill={isSecondary ? '#3B82F6' : '#64748B'} />
 
-        <g transform={isVert ? `rotate(-90, ${mx}, ${my})` : undefined}>
+        <g transform={needsRotate ? `rotate(${angDeg.toFixed(1)}, ${mx}, ${my})` : undefined}>
           <rect
             x={mx - boxW / 2}
             y={my - 95}
@@ -1632,7 +2352,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     if (!showDims) return null;
     const elems: React.ReactNode[] = [];
 
-    // 1. Dimension each of the 4 outer walls (and annotate curved walls with arc + bulge + radius)
+    // 1. Dimension each outer wall segment (including curved walls & custom polygon edges)
     for (const spec of geom.wallSpecs) {
       const clearance = spec.bulgeMm > 0 ? spec.bulgeMm : 0;
       const offset = clearance + 270;
@@ -1642,7 +2362,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           : undefined;
       elems.push(
         renderDimensionSegment(
-          `outer-${spec.side}`,
+          `outer-${spec.edgeIndex}-${spec.side}`,
           spec.a.x,
           spec.a.y,
           spec.b.x,
@@ -1657,7 +2377,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     }
 
     // 2. For L-shaped rooms, dimension inner L-step edges AND total outer bounding spans
-    if (room.shape === 'L') {
+    if (activeShape === 'L') {
       const corner = room.cutCorner || 'top-right';
       const cx = Math.min(Math.max(300, activeCutLx), Lx - 600);
       const cy = Math.min(Math.max(300, activeCutLy), Ly - 600);
@@ -1866,12 +2586,39 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                 !printMode && selectedOpeningId
                   ? openings.find((o) => o.id === selectedOpeningId) || null
                   : null;
+              if (activeTool === 'draw-wall') {
+                if (drawWallDraft) {
+                  const dwLen = Math.round(
+                    Math.hypot(drawWallDraft.x2 - drawWallDraft.x1, drawWallDraft.y2 - drawWallDraft.y1)
+                  );
+                  const dwAng = Math.round(
+                    (Math.atan2(drawWallDraft.y2 - drawWallDraft.y1, drawWallDraft.x2 - drawWallDraft.x1) * 180) /
+                      Math.PI
+                  );
+                  return (
+                    <span className="inline-flex items-center gap-1.5 text-blue-700 font-semibold">
+                      <PenTool className="w-3.5 h-3.5" />
+                      <span>
+                        Nuovo Muro Interno: L {dwLen} mm · Spessore {drawWallDraft.thicknessMm} mm · Angolo {dwAng}°
+                      </span>
+                    </span>
+                  );
+                }
+                return (
+                  <span className="inline-flex items-center gap-1.5 text-blue-700 font-medium">
+                    <PenTool className="w-3.5 h-3.5" />
+                    <span>
+                      Trascina in pianta per tracciare un muro interno · Shift angolo 15° · Esc per selezione
+                    </span>
+                  </span>
+                );
+              }
               if (activeTool === 'delete-obj') {
                 return (
                   <span className="inline-flex items-center gap-1.5 text-red-700 font-semibold">
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>
-                      Modalità Elimina: clicca un vincolo, porta/finestra, corpo o omino POV per rimuoverlo
+                      Modalità Elimina: clicca un vincolo, vertice muro, porta/finestra, corpo o omino POV per rimuoverlo
                     </span>
                   </span>
                 );
@@ -1886,58 +2633,78 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                     : opShow.side === 'bottom'
                     ? 'Sud'
                     : 'Ovest';
+                const customLabel =
+                  room.shape === 'custom' && opShow.edgeIndex !== undefined
+                    ? `Lato ${opShow.edgeIndex + 1} (${sideName})`
+                    : sideName;
                 return (
                   <span className="inline-flex flex-wrap items-center gap-2 text-sky-800 font-medium">
                     <Move className="w-3 h-3" />
                     <span>
-                      {opShow.label} ({sideName}): {opShow.widthMm}×{opShow.heightMm} mm · Dist. {opShow.offsetMm} mm
+                      {opShow.label} ({customLabel}): {opShow.widthMm}×{opShow.heightMm} mm · Dist. {opShow.offsetMm} mm
                     </span>
                     {onUpdateOpening && !openingDraft && (
                       <span className="inline-flex items-center gap-0.5 border border-sky-200 rounded bg-sky-50/70 p-0.5">
-                        {(
-                          [
-                            { side: 'top', short: 'N', title: 'Sposta su parete Nord' },
-                            { side: 'right', short: 'E', title: 'Sposta su parete Est' },
-                            { side: 'bottom', short: 'S', title: 'Sposta su parete Sud' },
-                            { side: 'left', short: 'O', title: 'Sposta su parete Ovest' },
-                          ] as Array<{ side: OuterWallSide; short: string; title: string }>
-                        ).map((wBtn) => (
-                          <button
-                            key={wBtn.side}
-                            type="button"
-                            title={wBtn.title}
-                            onClick={() => {
-                              const nextSpec = geom.wallSpecs.find((w) => w.side === wBtn.side);
-                              const nextSpan = nextSpec
-                                ? Math.max(
-                                    500,
-                                    Math.round(
-                                      Math.abs(nextSpec.bulgeMm) >= 10
-                                        ? nextSpec.arcLengthMm
-                                        : nextSpec.chordMm
+                        {(room.shape === 'custom'
+                          ? geom.wallSpecs.map((w) => ({
+                              side: w.side,
+                              edgeIndex: w.edgeIndex,
+                              short: `L${w.edgeIndex + 1}`,
+                              title: `Sposta su Lato ${w.edgeIndex + 1}`,
+                            }))
+                          : [
+                              { side: 'top' as OuterWallSide, edgeIndex: undefined, short: 'N', title: 'Sposta su parete Nord' },
+                              { side: 'right' as OuterWallSide, edgeIndex: undefined, short: 'E', title: 'Sposta su parete Est' },
+                              { side: 'bottom' as OuterWallSide, edgeIndex: undefined, short: 'S', title: 'Sposta su parete Sud' },
+                              { side: 'left' as OuterWallSide, edgeIndex: undefined, short: 'O', title: 'Sposta su parete Ovest' },
+                            ]
+                        ).map((wBtn, bIdx) => {
+                          const isCurrent =
+                            room.shape === 'custom' && opShow.edgeIndex !== undefined
+                              ? opShow.edgeIndex === wBtn.edgeIndex
+                              : opShow.side === wBtn.side;
+                          return (
+                            <button
+                              key={`${wBtn.side}-${bIdx}`}
+                              type="button"
+                              title={wBtn.title}
+                              onClick={() => {
+                                const nextSpec =
+                                  wBtn.edgeIndex !== undefined
+                                    ? geom.wallSpecs.find((w) => w.edgeIndex === wBtn.edgeIndex)
+                                    : geom.wallSpecs.find((w) => w.side === wBtn.side);
+                                const nextSpan = nextSpec
+                                  ? Math.max(
+                                      500,
+                                      Math.round(
+                                        Math.abs(nextSpec.bulgeMm) >= 10
+                                          ? nextSpec.arcLengthMm
+                                          : nextSpec.chordMm
+                                      )
                                     )
-                                  )
-                                : room.lengthMm;
-                              const nextW = Math.max(400, Math.min(opShow.widthMm, nextSpan - 100));
-                              const nextOff = Math.min(
-                                opShow.offsetMm,
-                                Math.max(0, nextSpan - nextW)
-                              );
-                              onUpdateOpening(opShow.id, {
-                                side: wBtn.side,
-                                widthMm: nextW,
-                                offsetMm: Math.round(nextOff),
-                              });
-                            }}
-                            className={`px-1.5 py-0.5 text-[10px] font-semibold rounded transition-colors ${
-                              opShow.side === wBtn.side
-                                ? 'bg-sky-700 text-white'
-                                : 'text-sky-900 hover:bg-sky-100'
-                            }`}
-                          >
-                            {wBtn.short}
-                          </button>
-                        ))}
+                                  : room.lengthMm;
+                                const nextW = Math.max(400, Math.min(opShow.widthMm, nextSpan - 100));
+                                const nextOff = Math.min(
+                                  opShow.offsetMm,
+                                  Math.max(0, nextSpan - nextW)
+                                );
+                                onUpdateOpening(opShow.id, {
+                                  side: wBtn.side,
+                                  edgeIndex: wBtn.edgeIndex,
+                                  widthMm: nextW,
+                                  offsetMm: Math.round(nextOff),
+                                });
+                              }}
+                              className={`px-1.5 py-0.5 text-[10px] font-semibold rounded transition-colors ${
+                                isCurrent
+                                  ? 'bg-sky-700 text-white'
+                                  : 'text-sky-900 hover:bg-sky-100'
+                              }`}
+                            >
+                              {wBtn.short}
+                            </button>
+                          );
+                        })}
                       </span>
                     )}
                     {onDeleteOpening && (
@@ -1976,6 +2743,41 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                   </span>
                 );
               }
+              if (hoveredVertexIdx !== null || selectedVertexIdx !== null) {
+                const vIdx = hoveredVertexIdx ?? selectedVertexIdx!;
+                const vList = getDefaultCustomVerticesForRoom({
+                  ...room,
+                  shape: activeShape,
+                  lengthMm: Lx,
+                  widthMm: Ly,
+                });
+                const vPt = vList[vIdx];
+                return (
+                  <span className="inline-flex items-center gap-2 text-sky-800 font-medium">
+                    <span>
+                      Vertice V{vIdx + 1}
+                      {vPt ? ` (${Math.round(vPt.x)}, ${Math.round(vPt.y)} mm)` : ''} · Trascina per inclinare o sagomare liberamente
+                    </span>
+                    {room.shape === 'custom' && selectedVertexIdx !== null && vList.length > 3 && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePolygonVertex(selectedVertexIdx)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-red-600 text-white rounded hover:bg-red-700"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Rimuovi Vertice</span>
+                      </button>
+                    )}
+                  </span>
+                );
+              }
+              if (hoveredCustomEdgeIdx !== null) {
+                return (
+                  <span className="text-blue-700 font-medium">
+                    Trascina parete per spostarla o clicca + al centro per aggiungere un vertice
+                  </span>
+                );
+              }
               if (hoveredCurveSide) {
                 return (
                   <span className="text-blue-700 font-medium">
@@ -1986,7 +2788,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
               if (hoveredWall) {
                 return (
                   <span className="text-blue-700 font-medium">
-                    Trascina parete per spostarla liberamente
+                    Trascina parete per spostarla o gli angoli per sagomare liberamente
                   </span>
                 );
               }
@@ -2028,7 +2830,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
               }
               return (
                 <span>
-                  Trascina muri, obblighi, infissi tra pareti o omino POV · Canc per eliminare · Sfrido critico:{' '}
+                  Trascina vertici/muri per sagomare · Disegna Muro per tramezzi · Canc per eliminare · Sfrido:{' '}
                   <strong className={result.criticalCutCount > 0 ? 'text-amber-700' : 'text-slate-900'}>
                     {result.criticalCutCount} pz
                   </strong>
@@ -2052,11 +2854,26 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
         <svg
           ref={svgRef}
           viewBox={`${vbMinX} ${vbMinY} ${vbWidth} ${vbHeight}`}
-          onPointerDown={() => {
-            if (!printMode) {
+          onPointerDown={(e) => {
+            if (printMode) return;
+            if (activeTool === 'draw-wall' && canEditWalls) {
+              const pt = getSvgCoords(e.clientX, e.clientY);
+              if (!pt) return;
+              const step = e.altKey ? 1 : snapMm;
+              const sx = snapValue(pt.x, step);
+              const sy = snapValue(pt.y, step);
               onSelectObstacle?.(null);
               onSelectOpening?.(null);
+              setSelectedVertexIdx(null);
+              dragRef.current = { kind: 'draw-wall', x1: sx, y1: sy, thicknessMm: 150 };
+              const draft = { x1: sx, y1: sy, x2: sx, y2: sy, thicknessMm: 150 };
+              drawWallDraftRef.current = draft;
+              setDrawWallDraft(draft);
+              return;
             }
+            onSelectObstacle?.(null);
+            onSelectOpening?.(null);
+            setSelectedVertexIdx(null);
           }}
           style={
             printMode
@@ -2066,7 +2883,11 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                   height: `${Math.round(zoom * 100)}%`,
                   minWidth: '100%',
                   minHeight: '100%',
-                  touchAction: dragDraft || wallDraft || observerDraft || openingDraft ? 'none' : 'auto',
+                  cursor: activeTool === 'draw-wall' ? 'crosshair' : undefined,
+                  touchAction:
+                    dragDraft || wallDraft || drawWallDraft || observerDraft || openingDraft
+                      ? 'none'
+                      : 'auto',
                 }
           }
           className="select-none"
@@ -2294,7 +3115,13 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
               <g
                 key={op.id}
                 transform={`translate(${pl.start.x.toFixed(1)}, ${pl.start.y.toFixed(1)}) rotate(${deg.toFixed(2)})`}
-                style={{ cursor: printMode ? 'default' : activeTool === 'erase' ? 'pointer' : 'move' }}
+                style={{
+                  cursor: printMode
+                    ? 'default'
+                    : activeTool === 'erase' || activeTool === 'delete-obj'
+                    ? 'pointer'
+                    : 'move',
+                }}
                 onPointerDown={(e) => startOpeningDrag(e, op, pl.tx, pl.ty, pl.wallMaxSpanMm)}
               >
                 {/* Invisible generous hit area */}
@@ -2520,6 +3347,58 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
 
           {/* Selected Obstacle Interactive Move/Resize/Rotate Handles */}
           {activeSelectedObs && renderSelectionHandles(activeSelectedObs)}
+
+          {/* Live Draw-Wall Preview */}
+          {!printMode &&
+            drawWallDraft &&
+            (() => {
+              const ddx = drawWallDraft.x2 - drawWallDraft.x1;
+              const ddy = drawWallDraft.y2 - drawWallDraft.y1;
+              const dwLen = Math.hypot(ddx, ddy);
+              const mx = (drawWallDraft.x1 + drawWallDraft.x2) / 2;
+              const my = (drawWallDraft.y1 + drawWallDraft.y2) / 2;
+              return (
+                <g className="pointer-events-none">
+                  <line
+                    x1={drawWallDraft.x1}
+                    y1={drawWallDraft.y1}
+                    x2={drawWallDraft.x2}
+                    y2={drawWallDraft.y2}
+                    stroke="#2563EB"
+                    strokeOpacity={0.35}
+                    strokeWidth={drawWallDraft.thicknessMm}
+                    strokeLinecap="butt"
+                  />
+                  <line
+                    x1={drawWallDraft.x1}
+                    y1={drawWallDraft.y1}
+                    x2={drawWallDraft.x2}
+                    y2={drawWallDraft.y2}
+                    stroke="#1D4ED8"
+                    strokeWidth={24}
+                    strokeDasharray="45 25"
+                  />
+                  <circle cx={drawWallDraft.x1} cy={drawWallDraft.y1} r={52} fill="#1D4ED8" stroke="#FFFFFF" strokeWidth={16} />
+                  <circle cx={drawWallDraft.x2} cy={drawWallDraft.y2} r={52} fill="#1D4ED8" stroke="#FFFFFF" strokeWidth={16} />
+                  {dwLen >= 100 && (
+                    <g>
+                      <rect x={mx - 360} y={my - 230} width={720} height={150} rx={14} fill="#0F172A" fillOpacity={0.92} />
+                      <text
+                        x={mx}
+                        y={my - 125}
+                        textAnchor="middle"
+                        fontSize={105}
+                        fontWeight={700}
+                        fontFamily="JetBrains Mono, monospace"
+                        fill="#FFFFFF"
+                      >
+                        {Math.round(dwLen)} mm
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })()}
 
           {/* 2D Omino POV Observer + Gaze Cone */}
           {!printMode &&

@@ -255,13 +255,19 @@ function normalizeRoom(r: Partial<RoomConfig>): RoomConfig {
     id: r.id || `room-${Date.now()}`,
     code: r.code || 'LOC-01',
     name: r.name || 'Locale',
-    shape: r.shape === 'L' ? 'L' : 'rect',
+    shape: r.shape === 'L' ? 'L' : r.shape === 'custom' ? 'custom' : 'rect',
     lengthMm: r.lengthMm || 6000,
     widthMm: r.widthMm || 4800,
     cutLengthMm: r.cutLengthMm || 1800,
     cutWidthMm: r.cutWidthMm || 1800,
     cutCorner: r.cutCorner || 'top-right',
     curvedWalls: r.curvedWalls ? { ...r.curvedWalls } : undefined,
+    customVertices: Array.isArray(r.customVertices)
+      ? r.customVertices.map((v) => ({ x: Number(v.x) || 0, y: Number(v.y) || 0 }))
+      : undefined,
+    customWallBulges: Array.isArray(r.customWallBulges)
+      ? r.customWallBulges.map((b) => Number(b) || 0)
+      : undefined,
     roomHeightMm,
     ceilingHeightMm,
     plenumHeightMm,
@@ -431,6 +437,8 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       ...r,
       id: `room-${Date.now()}-${idx}`,
       curvedWalls: r.curvedWalls ? { ...r.curvedWalls } : undefined,
+      customVertices: r.customVertices ? r.customVertices.map((v) => ({ ...v })) : undefined,
+      customWallBulges: r.customWallBulges ? [...r.customWallBulges] : undefined,
       fixtures: r.fixtures.map((f) => ({ ...f })),
       obstacles: r.obstacles.map((o) => ({ ...o })),
       openings: (r.openings || []).map((op) => ({ ...op })),
@@ -482,8 +490,14 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           id: newId,
           code,
           name,
+          shape: activeRoom.shape === 'custom' ? 'rect' : activeRoom.shape,
+          curvedWalls: undefined,
+          customVertices: undefined,
+          customWallBulges: undefined,
           fixtures: [],
           obstacles: [],
+          openings: [],
+          observer: undefined,
           priceOverrides: { ...activeRoom.priceOverrides },
         }
       : buildDefaultRoom(newId, code, name);
@@ -512,6 +526,8 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       code: `${src.code}-B`,
       name: `${src.name} (Copia)`,
       curvedWalls: src.curvedWalls ? { ...src.curvedWalls } : undefined,
+      customVertices: src.customVertices ? src.customVertices.map((v) => ({ ...v })) : undefined,
+      customWallBulges: src.customWallBulges ? [...src.customWallBulges] : undefined,
       fixtures: src.fixtures.map((f) => ({ ...f })),
       obstacles: src.obstacles.map((o) => ({ ...o })),
       openings: (src.openings || []).map((op) => ({ ...op })),
