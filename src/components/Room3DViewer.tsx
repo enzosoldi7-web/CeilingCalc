@@ -832,7 +832,10 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
         disposeGroup(dragPreviewGroup);
         setActiveDragReadout(null);
         renderer.domElement.style.cursor = 'grab';
-        if (drag.curXMm !== drag.origXMm || drag.curYMm !== drag.origYMm) {
+        if (
+          e.type !== 'pointercancel' &&
+          (drag.curXMm !== drag.origXMm || drag.curYMm !== drag.origYMm)
+        ) {
           callbacksRef.current.onUpdateObstacle?.(drag.obsId, {
             xMm: Math.round(drag.curXMm),
             yMm: Math.round(drag.curYMm),
@@ -841,6 +844,8 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
         requestRender();
         return;
       }
+
+      if (e.type === 'pointercancel') return;
 
       // Click on empty background clears obstacle selection
       const movedDist = Math.hypot(
@@ -863,6 +868,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
     dom.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
 
     const resizeObserver = new ResizeObserver(() => {
       const w = container.clientWidth;
@@ -903,6 +909,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
       dom.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
       controls.removeEventListener('start', onControlStart);
       controls.removeEventListener('change', requestRender);
       controls.dispose();

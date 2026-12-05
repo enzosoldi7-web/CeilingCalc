@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cloneArticlesCatalog,
   DEFAULT_AKIFIX_CEILING_CATALOG,
@@ -14,14 +14,24 @@ import {
   ArticleCategory,
   ArticlesCatalog,
   CompanyProfile,
+  CurvedWallsMap,
+  CutCorner,
+  FixturePlacement,
+  FixtureType,
+  GridAlignment,
   HangerPreset,
+  ObstacleType,
+  OuterWallSide,
   PanelPreset,
   PriceOverrides,
   ProfilePreset,
   Project,
   RoomConfig,
+  RoomObstacle,
   StructuralResult,
   WallAnglePreset,
+  WallOpening,
+  WallOpeningType,
 } from '../types/ceiling';
 
 const STORAGE_KEY = 'struttura60_projects_v3';
@@ -340,8 +350,48 @@ interface ProjectsContextValue {
 
 const ProjectsContext = createContext<ProjectsContextValue | null>(null);
 
+const MAX_JSON_IMPORT_BYTES = 5 * 1024 * 1024;
+const VALID_CUT_CORNERS = new Set<CutCorner>(['top-right', 'top-left', 'bottom-right', 'bottom-left']);
+const VALID_ALIGNMENTS = new Set<GridAlignment>(['centered', 'centered-offset', 'corner']);
+const VALID_OUTER_SIDES = new Set<OuterWallSide>(['top', 'right', 'bottom', 'left']);
+const VALID_FIXTURE_TYPES = new Set<FixtureType>(['plafoniera', 'diffusore', 'botola', 'carico']);
+const VALID_OBSTACLE_TYPES = new Set<ObstacleType>([
+  'colonna',
+  'scala',
+  'muro',
+  'rientranza',
+  'soppalco',
+  'abbasso',
+]);
+const VALID_OPENING_TYPES = new Set<WallOpeningType>([
+  'porta',
+  'porta-doppia',
+  'finestra',
+  'saracinesca',
+]);
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+function sanitizePriceOverrides(raw: unknown): PriceOverrides {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: PriceOverrides = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (UNSAFE_OBJECT_KEYS.has(k) || !k || k.length > 64) continue;
+    const num = typeof v === 'number' ? v : Number(v);
+    if (Number.isFinite(num) && num >= 0 && num <= 1000000) {
+      out[k] = num;
+    }
+  }
+  return out;
+}
+
 function normalizeCompanyProfile(raw: unknown): CompanyProfile {
-  if (!raw || typeof raw !== 'object') return DEFAULT_COMPANY_PROFILE;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return DEFAULT_COMPANY_PROFILE;
   const obj = raw as Partial<CompanyProfile>;
   return {
     companyName: typeof obj.companyName === 'string' ? obj.companyName : '',
@@ -349,14 +399,11 @@ function normalizeCompanyProfile(raw: unknown): CompanyProfile {
     address: typeof obj.address === 'string' ? obj.address : '',
     phone: typeof obj.phone === 'string' ? obj.phone : '',
     email: typeof obj.email === 'string' ? obj.email : '',
-    laborPricePerM2: Math.max(0, Number(obj.laborPricePerM2) || 0),
-    discountPercent: Math.max(0, Math.min(80, Number(obj.discountPercent) || 0)),
-    vatPercent: Math.max(0, Math.min(50, obj.vatPercent !== undefined ? Number(obj.vatPercent) : 22)),
+    laborPricePerM2: clampFinite(obj.laborPricePerM2, 0, 10000, 0),
+    discountPercent: clampFinite(obj.discountPercent, 0, 80, 0),
+    vatPercent: clampFinite(obj.vatPercent, 0, 50, 22),
     quoteNotes: typeof obj.quoteNotes === 'string' ? obj.quoteNotes : DEFAULT_COMPANY_PROFILE.quoteNotes,
-    globalPriceList:
-      obj.globalPriceList && typeof obj.globalPriceList === 'object'
-        ? { ...obj.globalPriceList }
-        : {},
+    globalPriceList: sanitizePriceOverrides(obj.globalPriceList),
   };
 }
 
@@ -384,52 +431,195 @@ function loadInitialArticlesCatalog(): ArticlesCatalog {
   return cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG);
 }
 
-function normalizeRoom(r: Partial<RoomConfig>): RoomConfig {
-  const roomHeightMm = r.roomHeightMm || 3200;
-  const ceilingHeightMm = Math.min(roomHeightMm - 80, r.ceilingHeightMm || 2700);
+function normalizeRoom(raw: unknown): RoomConfig {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Partial<RoomConfig>) : {};
+  const roomHeightMm = Math.round(clampFinite(r.roomHeightMm, 2000, 9000, 3200));
+  const ceilingHeightMm = Math.round(
+    clampFinite(r.ceilingHeightMm, 1800, roomHeightMm - 80, Math.min(roomHeightMm - 80, 2700))
+  );
   const plenumHeightMm = Math.max(80, roomHeightMm - ceilingHeightMm);
 
+  const lengthMm = Math.round(clampFinite(r.lengthMm, 1200, 30000, 6000));
+  const widthMm = Math.round(clampFinite(r.widthMm, 1200, 30000, 4800));
+  const cutLengthMm = Math.round(clampFinite(r.cutLengthMm, 600, Math.max(600, lengthMm - 600), 1800));
+  const cutWidthMm = Math.round(clampFinite(r.cutWidthMm, 600, Math.max(600, widthMm - 600), 1800));
+
+  let curvedWalls: CurvedWallsMap | undefined;
+  if (r.curvedWalls && typeof r.curvedWalls === 'object' && !Array.isArray(r.curvedWalls)) {
+    const cleaned: CurvedWallsMap = {};
+    for (const side of VALID_OUTER_SIDES) {
+      const val = (r.curvedWalls as Record<string, unknown>)[side];
+      if (val !== undefined) {
+        const num = clampFinite(val, -4000, 4000, 0);
+        if (num !== 0) cleaned[side] = Math.round(num);
+      }
+    }
+    if (Object.keys(cleaned).length > 0) curvedWalls = cleaned;
+  }
+
+  const customVertices = Array.isArray(r.customVertices)
+    ? r.customVertices
+        .filter((v): v is { x: number; y: number } => Boolean(v && typeof v === 'object'))
+        .map((v) => ({
+          x: Math.round(clampFinite(v.x, 0, 30000, 0)),
+          y: Math.round(clampFinite(v.y, 0, 30000, 0)),
+        }))
+    : undefined;
+
+  const customWallBulges = Array.isArray(r.customWallBulges)
+    ? r.customWallBulges.map((b) => Math.round(clampFinite(b, -4000, 4000, 0)))
+    : undefined;
+
+  const hangerSpacingCandidate = Number(r.hangerSpacingMm);
+  const hangerSpacingMm = [600, 900, 1000, 1200, 1500].includes(hangerSpacingCandidate)
+    ? hangerSpacingCandidate
+    : 1200;
+
+  const fixtures: FixturePlacement[] = Array.isArray(r.fixtures)
+    ? r.fixtures
+        .filter((f): f is FixturePlacement => {
+          if (!f || typeof f !== 'object') return false;
+          const row = Number((f as FixturePlacement).row);
+          const col = Number((f as FixturePlacement).col);
+          return (
+            Number.isInteger(row) &&
+            row >= 0 &&
+            row < 200 &&
+            Number.isInteger(col) &&
+            col >= 0 &&
+            col < 200 &&
+            VALID_FIXTURE_TYPES.has((f as FixturePlacement).type)
+          );
+        })
+        .map((f) => ({
+          row: f.row,
+          col: f.col,
+          type: f.type,
+          independentSuspension: Boolean(f.independentSuspension),
+        }))
+    : [];
+
+  const obstacles: RoomObstacle[] = Array.isArray(r.obstacles)
+    ? r.obstacles
+        .filter(
+          (o): o is RoomObstacle =>
+            Boolean(o && typeof o === 'object' && VALID_OBSTACLE_TYPES.has((o as RoomObstacle).type))
+        )
+        .map((o, idx) => ({
+          id: typeof o.id === 'string' && o.id ? o.id : `obs-${Date.now()}-${idx}`,
+          type: o.type,
+          label: typeof o.label === 'string' ? o.label : o.type,
+          xMm: Math.round(clampFinite(o.xMm, -5000, 35000, 0)),
+          yMm: Math.round(clampFinite(o.yMm, -5000, 35000, 0)),
+          widthMm: Math.round(clampFinite(o.widthMm, 40, 30000, 400)),
+          depthMm: Math.round(clampFinite(o.depthMm, 40, 30000, 400)),
+          shape: o.shape === 'round' ? 'round' : o.shape === 'rect' ? 'rect' : undefined,
+          wallThicknessMm:
+            o.wallThicknessMm !== undefined
+              ? Math.round(clampFinite(o.wallThicknessMm, 50, 1000, 150))
+              : undefined,
+          rotationDeg:
+            o.rotationDeg !== undefined
+              ? Math.round(clampFinite(o.rotationDeg, -180, 180, 0))
+              : undefined,
+          elevationMm:
+            o.elevationMm !== undefined
+              ? Math.round(clampFinite(o.elevationMm, 500, 8500, 2300))
+              : undefined,
+          abbassoMode:
+            o.abbassoMode === 'chiuso'
+              ? 'chiuso'
+              : o.abbassoMode === 'controsoffitto'
+              ? 'controsoffitto'
+              : undefined,
+        }))
+    : [];
+
+  const openings: WallOpening[] = Array.isArray(r.openings)
+    ? r.openings
+        .filter(
+          (op): op is WallOpening =>
+            Boolean(
+              op &&
+                typeof op === 'object' &&
+                VALID_OPENING_TYPES.has((op as WallOpening).type) &&
+                VALID_OUTER_SIDES.has((op as WallOpening).side)
+            )
+        )
+        .map((op, idx) => ({
+          id: typeof op.id === 'string' && op.id ? op.id : `op-${Date.now()}-${idx}`,
+          type: op.type,
+          side: op.side,
+          edgeIndex:
+            typeof op.edgeIndex === 'number' && Number.isInteger(op.edgeIndex) && op.edgeIndex >= 0
+              ? op.edgeIndex
+              : undefined,
+          label: typeof op.label === 'string' ? op.label : op.type,
+          offsetMm: Math.round(clampFinite(op.offsetMm, 0, 30000, 0)),
+          widthMm: Math.round(clampFinite(op.widthMm, 300, 10000, 900)),
+          heightMm: Math.round(clampFinite(op.heightMm, 400, 8500, 2100)),
+          sillHeightMm: Math.round(clampFinite(op.sillHeightMm, 0, 3000, 0)),
+          swingInward: op.swingInward !== false,
+        }))
+    : [];
+
+  const observer =
+    r.observer && typeof r.observer === 'object' && !Array.isArray(r.observer)
+      ? {
+          enabled: Boolean(r.observer.enabled),
+          xMm: Math.round(clampFinite(r.observer.xMm, -2000, 32000, Math.round(lengthMm / 2))),
+          yMm: Math.round(clampFinite(r.observer.yMm, -2000, 32000, Math.round(widthMm / 2))),
+          angleDeg: Math.round(clampFinite(r.observer.angleDeg, -180, 180, 0)),
+          eyeHeightMm: Math.round(clampFinite(r.observer.eyeHeightMm, 1200, 2200, 1680)),
+        }
+      : undefined;
+
   return {
-    id: r.id || `room-${Date.now()}`,
-    code: r.code || 'LOC-01',
-    name: r.name || 'Locale',
+    id: typeof r.id === 'string' && r.id ? r.id : `room-${Date.now()}`,
+    code: typeof r.code === 'string' && r.code ? r.code : 'LOC-01',
+    name: typeof r.name === 'string' && r.name ? r.name : 'Locale',
     shape: r.shape === 'L' ? 'L' : r.shape === 'custom' ? 'custom' : 'rect',
-    lengthMm: r.lengthMm || 6000,
-    widthMm: r.widthMm || 4800,
-    cutLengthMm: r.cutLengthMm || 1800,
-    cutWidthMm: r.cutWidthMm || 1800,
-    cutCorner: r.cutCorner || 'top-right',
-    curvedWalls: r.curvedWalls ? { ...r.curvedWalls } : undefined,
-    customVertices: Array.isArray(r.customVertices)
-      ? r.customVertices.map((v) => ({ x: Number(v.x) || 0, y: Number(v.y) || 0 }))
-      : undefined,
-    customWallBulges: Array.isArray(r.customWallBulges)
-      ? r.customWallBulges.map((b) => Number(b) || 0)
-      : undefined,
+    lengthMm,
+    widthMm,
+    cutLengthMm,
+    cutWidthMm,
+    cutCorner: r.cutCorner && VALID_CUT_CORNERS.has(r.cutCorner) ? r.cutCorner : 'top-right',
+    curvedWalls,
+    customVertices: customVertices && customVertices.length >= 3 ? customVertices : undefined,
+    customWallBulges,
     roomHeightMm,
     ceilingHeightMm,
     plenumHeightMm,
-    autoFraming: r.autoFraming ?? true,
+    autoFraming: typeof r.autoFraming === 'boolean' ? r.autoFraming : true,
     orientation: r.orientation === 90 ? 90 : 0,
-    alignment: r.alignment || 'centered',
-    panelTypeId: migrateLegacyPanelId(r.panelTypeId),
-    customPanelWeightKgM2: r.customPanelWeightKgM2 || 3.2,
-    profileSystemId: migrateLegacyProfileId(r.profileSystemId),
-    hangerTypeId: migrateLegacyHangerId(r.hangerTypeId),
-    anchorTypeId: migrateLegacyAnchorId(r.anchorTypeId),
-    wallAngleId: r.wallAngleId || 'as-3000w',
-    hangerSpacingMm: r.hangerSpacingMm || 1200,
-    mainRunnerSpacingMm: r.mainRunnerSpacingMm || 1200,
-    additionalLoadKgM2: r.additionalLoadKgM2 ?? 1.0,
-    safetyFactor: r.safetyFactor ?? 1.5,
-    wallAngleWidthMm: r.wallAngleWidthMm || 24,
-    stabilityBracingEnabled: r.stabilityBracingEnabled ?? plenumHeightMm >= 700,
-    wastePercent: r.wastePercent ?? 5,
-    fixtures: Array.isArray(r.fixtures) ? r.fixtures : [],
-    obstacles: Array.isArray(r.obstacles) ? r.obstacles : [],
-    openings: Array.isArray(r.openings) ? r.openings : [],
-    observer: r.observer ? { ...r.observer } : undefined,
-    priceOverrides: r.priceOverrides || {},
+    alignment: r.alignment && VALID_ALIGNMENTS.has(r.alignment) ? r.alignment : 'centered',
+    panelTypeId: migrateLegacyPanelId(typeof r.panelTypeId === 'string' ? r.panelTypeId : undefined),
+    customPanelWeightKgM2: clampFinite(r.customPanelWeightKgM2, 0.5, 50, 3.2),
+    profileSystemId: migrateLegacyProfileId(
+      typeof r.profileSystemId === 'string' ? r.profileSystemId : undefined
+    ),
+    hangerTypeId: migrateLegacyHangerId(
+      typeof r.hangerTypeId === 'string' ? r.hangerTypeId : undefined
+    ),
+    anchorTypeId: migrateLegacyAnchorId(
+      typeof r.anchorTypeId === 'string' ? r.anchorTypeId : undefined
+    ),
+    wallAngleId: typeof r.wallAngleId === 'string' && r.wallAngleId ? r.wallAngleId : 'as-3000w',
+    hangerSpacingMm,
+    mainRunnerSpacingMm: Math.round(clampFinite(r.mainRunnerSpacingMm, 600, 1500, 1200)),
+    additionalLoadKgM2: clampFinite(r.additionalLoadKgM2, 0, 50, 1.0),
+    safetyFactor: clampFinite(r.safetyFactor, 1.0, 3.0, 1.5),
+    wallAngleWidthMm: Math.round(clampFinite(r.wallAngleWidthMm, 10, 60, 24)),
+    stabilityBracingEnabled:
+      typeof r.stabilityBracingEnabled === 'boolean'
+        ? r.stabilityBracingEnabled
+        : plenumHeightMm >= 700,
+    wastePercent: clampFinite(r.wastePercent, 0, 30, 5),
+    fixtures,
+    obstacles,
+    openings,
+    observer,
+    priceOverrides: sanitizePriceOverrides(r.priceOverrides),
   };
 }
 
@@ -535,6 +725,8 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [articlesCatalog, setArticlesCatalog] = useState<ArticlesCatalog>(() =>
     loadInitialArticlesCatalog()
   );
+  const articlesCatalogRef = useRef<ArticlesCatalog>(articlesCatalog);
+  articlesCatalogRef.current = articlesCatalog;
 
   const { projects, activeProjectId, activeRoomId } = history.present;
 
@@ -567,11 +759,12 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const saveRoomPricesToGlobalList = useCallback((prices: PriceOverrides) => {
+    const cleanPrices = sanitizePriceOverrides(prices);
     setCompanyProfile((prev) => ({
       ...prev,
       globalPriceList: {
         ...prev.globalPriceList,
-        ...prices,
+        ...cleanPrices,
       },
     }));
   }, []);
@@ -586,96 +779,111 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const exists = list.some((x) => x.id === entry.id);
           return exists ? list.map((x) => (x.id === entry.id ? entry : x)) : [entry, ...list];
         };
+        let next: ArticlesCatalog;
         switch (category) {
           case 'pannello':
-            return { ...prev, panels: upsertList(prev.panels, item as PanelPreset) };
+            next = { ...prev, panels: upsertList(prev.panels, item as PanelPreset) };
+            break;
           case 'profilo':
-            return { ...prev, profiles: upsertList(prev.profiles, item as ProfilePreset) };
+            next = { ...prev, profiles: upsertList(prev.profiles, item as ProfilePreset) };
+            break;
           case 'sospensione':
-            return { ...prev, hangers: upsertList(prev.hangers, item as HangerPreset) };
+            next = { ...prev, hangers: upsertList(prev.hangers, item as HangerPreset) };
+            break;
           case 'fissaggio':
-            return { ...prev, anchors: upsertList(prev.anchors, item as AnchorPreset) };
+            next = { ...prev, anchors: upsertList(prev.anchors, item as AnchorPreset) };
+            break;
           case 'perimetrale':
           default:
-            return { ...prev, wallAngles: upsertList(prev.wallAngles, item as WallAnglePreset) };
+            next = { ...prev, wallAngles: upsertList(prev.wallAngles, item as WallAnglePreset) };
+            break;
         }
+        const normalized = normalizeArticlesCatalog(next);
+        articlesCatalogRef.current = normalized;
+        return normalized;
       });
     },
     []
   );
 
   const deleteCatalogArticle = useCallback((category: ArticleCategory, id: string) => {
+    const curCat = articlesCatalogRef.current;
+    let nextCat: ArticlesCatalog;
     let nextFallbackId = '';
     let nextWallAngleWidth: number | undefined;
-    setArticlesCatalog((prev) => {
-      let nextCat: ArticlesCatalog;
-      switch (category) {
-        case 'pannello': {
-          const list = prev.panels.filter((x) => x.id !== id);
-          nextFallbackId = list[0]?.id || '';
-          nextCat = { ...prev, panels: list };
-          break;
-        }
-        case 'profilo': {
-          const list = prev.profiles.filter((x) => x.id !== id);
-          nextFallbackId = list[0]?.id || '';
-          nextCat = { ...prev, profiles: list };
-          break;
-        }
-        case 'sospensione': {
-          const list = prev.hangers.filter((x) => x.id !== id);
-          nextFallbackId = list[0]?.id || '';
-          nextCat = { ...prev, hangers: list };
-          break;
-        }
-        case 'fissaggio': {
-          const list = prev.anchors.filter((x) => x.id !== id);
-          nextFallbackId = list[0]?.id || '';
-          nextCat = { ...prev, anchors: list };
-          break;
-        }
-        case 'perimetrale':
-        default: {
-          const list = prev.wallAngles.filter((x) => x.id !== id);
-          nextFallbackId = list[0]?.id || '';
-          nextWallAngleWidth = list[0]?.faceWidthMm;
-          nextCat = { ...prev, wallAngles: list };
-          break;
-        }
+
+    switch (category) {
+      case 'pannello': {
+        const list = curCat.panels.filter((x) => x.id !== id);
+        nextFallbackId = list[0]?.id || '';
+        nextCat = { ...curCat, panels: list };
+        break;
       }
-      return nextCat;
+      case 'profilo': {
+        const list = curCat.profiles.filter((x) => x.id !== id);
+        nextFallbackId = list[0]?.id || '';
+        nextCat = { ...curCat, profiles: list };
+        break;
+      }
+      case 'sospensione': {
+        const list = curCat.hangers.filter((x) => x.id !== id);
+        nextFallbackId = list[0]?.id || '';
+        nextCat = { ...curCat, hangers: list };
+        break;
+      }
+      case 'fissaggio': {
+        const list = curCat.anchors.filter((x) => x.id !== id);
+        nextFallbackId = list[0]?.id || '';
+        nextCat = { ...curCat, anchors: list };
+        break;
+      }
+      case 'perimetrale':
+      default: {
+        const list = curCat.wallAngles.filter((x) => x.id !== id);
+        nextFallbackId = list[0]?.id || '';
+        nextWallAngleWidth = list[0]?.faceWidthMm;
+        nextCat = { ...curCat, wallAngles: list };
+        break;
+      }
+    }
+
+    articlesCatalogRef.current = nextCat;
+    setArticlesCatalog(nextCat);
+
+    const remapRooms = (snap: HistorySnapshot): HistorySnapshot => ({
+      ...snap,
+      projects: snap.projects.map((p) => ({
+        ...p,
+        rooms: p.rooms.map((r) => {
+          if (category === 'pannello' && r.panelTypeId === id) {
+            return { ...r, panelTypeId: nextFallbackId };
+          }
+          if (category === 'profilo' && r.profileSystemId === id) {
+            return { ...r, profileSystemId: nextFallbackId };
+          }
+          if (category === 'sospensione' && r.hangerTypeId === id) {
+            return { ...r, hangerTypeId: nextFallbackId };
+          }
+          if (category === 'fissaggio' && r.anchorTypeId === id) {
+            return { ...r, anchorTypeId: nextFallbackId };
+          }
+          if (category === 'perimetrale' && r.wallAngleId === id) {
+            return {
+              ...r,
+              wallAngleId: nextFallbackId,
+              wallAngleWidthMm: nextWallAngleWidth ?? r.wallAngleWidthMm,
+            };
+          }
+          return r;
+        }),
+      })),
     });
 
     setHistory((prev) => ({
       ...prev,
-      present: {
-        ...prev.present,
-        projects: prev.present.projects.map((p) => ({
-          ...p,
-          rooms: p.rooms.map((r) => {
-            if (category === 'pannello' && r.panelTypeId === id) {
-              return { ...r, panelTypeId: nextFallbackId };
-            }
-            if (category === 'profilo' && r.profileSystemId === id) {
-              return { ...r, profileSystemId: nextFallbackId };
-            }
-            if (category === 'sospensione' && r.hangerTypeId === id) {
-              return { ...r, hangerTypeId: nextFallbackId };
-            }
-            if (category === 'fissaggio' && r.anchorTypeId === id) {
-              return { ...r, anchorTypeId: nextFallbackId };
-            }
-            if (category === 'perimetrale' && r.wallAngleId === id) {
-              return {
-                ...r,
-                wallAngleId: nextFallbackId,
-                wallAngleWidthMm: nextWallAngleWidth ?? r.wallAngleWidthMm,
-              };
-            }
-            return r;
-          }),
-        })),
-      },
+      past: prev.past.map(remapRooms),
+      present: remapRooms(prev.present),
+      future: prev.future.map(remapRooms),
     }));
   }, []);
 
@@ -763,13 +971,16 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const importArticlesCatalogJson = useCallback(
     (raw: string): { ok: boolean; count?: number; error?: string } => {
+      if (raw.length > MAX_JSON_IMPORT_BYTES) {
+        return { ok: false, error: 'File JSON troppo grande (massimo 5 MB).' };
+      }
       try {
         const parsed = JSON.parse(raw);
         const candidate =
           parsed && typeof parsed === 'object' && (parsed as { articlesCatalog?: unknown }).articlesCatalog
             ? (parsed as { articlesCatalog: unknown }).articlesCatalog
             : parsed;
-        if (!candidate || typeof candidate !== 'object') {
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
           return { ok: false, error: 'Formato JSON catalogo articoli non valido.' };
         }
         const normalized = normalizeArticlesCatalog(candidate);
@@ -779,6 +990,7 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           normalized.hangers.length +
           normalized.anchors.length +
           normalized.wallAngles.length;
+        articlesCatalogRef.current = normalized;
         setArticlesCatalog(normalized);
         return { ok: true, count };
       } catch {
@@ -1248,6 +1460,9 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [companyProfile, articlesCatalog, projects]);
 
   const importProjectsJson = (raw: string): { ok: boolean; error?: string } => {
+    if (raw.length > MAX_JSON_IMPORT_BYTES) {
+      return { ok: false, error: 'Archivio JSON troppo grande (massimo 5 MB).' };
+    }
     try {
       const parsed = JSON.parse(raw);
       let rawProjects: unknown = null;
@@ -1270,21 +1485,43 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       }
 
-      if (!Array.isArray(rawProjects) || rawProjects.length === 0 || !(rawProjects[0] as Project).rooms) {
+      if (!Array.isArray(rawProjects) || rawProjects.length === 0) {
         return { ok: false, error: 'Formato archivio JSON non valido.' };
       }
 
-      const normalized = (rawProjects as Project[]).map((p) => ({
-        ...p,
-        clientAddress: p.clientAddress || '',
-        clientContact: p.clientContact || '',
-        rooms: Array.isArray(p.rooms) ? p.rooms.map(normalizeRoom) : DEFAULT_PROJECTS[0].rooms,
-      }));
+      const validProjectsRaw = rawProjects.filter(
+        (p): p is Partial<Project> => Boolean(p && typeof p === 'object' && !Array.isArray(p) && Array.isArray((p as Project).rooms))
+      );
+
+      if (validProjectsRaw.length === 0) {
+        return { ok: false, error: 'Nessuna commessa valida trovata nel file JSON.' };
+      }
+
+      const normalized: Project[] = validProjectsRaw.map((p, idx) => {
+        const roomsList =
+          Array.isArray(p.rooms) && p.rooms.length > 0
+            ? p.rooms.map((rm) => normalizeRoom(rm))
+            : [buildDefaultRoom(`room-${Date.now()}-${idx}`, 'LOC-01', 'Stanza Principale', importedCatalog || articlesCatalogRef.current)];
+        return {
+          id: typeof p.id === 'string' && p.id ? p.id : `proj-${Date.now()}-${idx}`,
+          code: typeof p.code === 'string' && p.code ? p.code : `COM-${String(idx + 1).padStart(2, '0')}`,
+          name: typeof p.name === 'string' && p.name ? p.name : `Commessa ${idx + 1}`,
+          client: typeof p.client === 'string' ? p.client : '',
+          clientAddress: typeof p.clientAddress === 'string' ? p.clientAddress : '',
+          clientContact: typeof p.clientContact === 'string' ? p.clientContact : '',
+          location: typeof p.location === 'string' ? p.location : '',
+          designer: typeof p.designer === 'string' ? p.designer : '',
+          notes: typeof p.notes === 'string' ? p.notes : '',
+          updatedAt: typeof p.updatedAt === 'string' && p.updatedAt ? p.updatedAt : new Date().toISOString(),
+          rooms: roomsList,
+        };
+      });
 
       if (importedCompany) {
         setCompanyProfile(importedCompany);
       }
       if (importedCatalog) {
+        articlesCatalogRef.current = importedCatalog;
         setArticlesCatalog(importedCatalog);
       }
 

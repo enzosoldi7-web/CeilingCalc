@@ -87,8 +87,8 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
   const [pPack, setPPack] = useState(18);
   const [pPrice, setPPrice] = useState(14.0);
   const [pUhr, setPUhr] = useState('85% UHR');
-  const [pAlpha, setPAlpha] = useState(0.55);
-  const [pCac, setPCac] = useState(35);
+  const [pAlpha, setPAlpha] = useState<string>('0.55');
+  const [pCac, setPCac] = useState<string>('35');
 
   // Profile fields
   const [prSeries, setPrSeries] = useState('Akifix SL24');
@@ -155,8 +155,8 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
       setPPack(18);
       setPPrice(14.0);
       setPUhr('85% UHR');
-      setPAlpha(0.55);
-      setPCac(35);
+      setPAlpha('0.55');
+      setPCac('35');
     } else if (targetCat === 'profilo') {
       setDraftLine('Akifix Star Line™');
       setDraftFire('A1');
@@ -227,8 +227,8 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
     setPPack(p.packTiles);
     setPPrice(p.unitPriceM2);
     setPUhr(p.humidityResistance || '85% UHR');
-    setPAlpha(p.acousticAlphaW ?? 0.55);
-    setPCac(p.cacDb ?? 35);
+    setPAlpha(p.acousticAlphaW !== undefined ? String(p.acousticAlphaW) : '');
+    setPCac(p.cacDb !== undefined ? String(p.cacDb) : '');
     setEditorOpen(true);
   };
 
@@ -328,6 +328,8 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
     if (formCat === 'pannello') {
       const sku = draftSku.trim() || `AK-PAN-${Date.now().toString().slice(-4)}`;
       const id = editingIsNew ? slugifyId('pan', sku + '-' + Date.now().toString().slice(-3)) : draftId;
+      const parsedAlpha = pAlpha.trim() === '' ? undefined : Number(pAlpha);
+      const parsedCac = pCac.trim() === '' ? undefined : Number(pCac);
       const item: PanelPreset = {
         id,
         sku,
@@ -341,8 +343,14 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
         unitPriceM2: Math.max(0, Number(pPrice) || 0),
         fireClass: draftFire.trim() || undefined,
         humidityResistance: pUhr.trim() || undefined,
-        acousticAlphaW: Number(pAlpha) || undefined,
-        cacDb: Number(pCac) || undefined,
+        acousticAlphaW:
+          parsedAlpha !== undefined && Number.isFinite(parsedAlpha)
+            ? Math.max(0, Math.min(1, parsedAlpha))
+            : undefined,
+        cacDb:
+          parsedCac !== undefined && Number.isFinite(parsedCac)
+            ? Math.max(0, Math.round(parsedCac))
+            : undefined,
         standardRef: draftStandard.trim() || undefined,
         notes: draftNotes.trim() || undefined,
       };
@@ -504,12 +512,17 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
     a.href = url;
     a.download = `Akifix-Ceiling-Articoli-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleImportJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setNotice({ type: 'err', text: 'File JSON troppo grande (massimo 5 MB).' });
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const res = onImportJson(String(reader.result || ''));
@@ -872,7 +885,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                     min="0"
                     max="1"
                     value={pAlpha}
-                    onChange={(e) => setPAlpha(Number(e.target.value))}
+                    onChange={(e) => setPAlpha(e.target.value)}
                     title="Coefficiente αw"
                     className="w-full px-2 py-1.5 font-mono bg-white border border-slate-200 rounded"
                   />
@@ -881,7 +894,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                     step="1"
                     min="0"
                     value={pCac}
-                    onChange={(e) => setPCac(Number(e.target.value))}
+                    onChange={(e) => setPCac(e.target.value)}
                     title="CAC dB"
                     className="w-full px-2 py-1.5 font-mono bg-white border border-slate-200 rounded"
                   />

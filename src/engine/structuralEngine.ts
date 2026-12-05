@@ -393,22 +393,26 @@ function measureCurvedObstaclesInBoxes(
   const minY = Math.max(boxMinY, Math.min(...aabbs.map((b) => b.y1)));
   const maxY = Math.min(boxMaxY, Math.max(...aabbs.map((b) => b.y2)));
 
-  const step = 20;
-  const cols = Math.max(1, Math.ceil((maxX - minX) / step));
-  const rows = Math.max(1, Math.ceil((maxY - minY) / step));
-  const dx = (maxX - minX) / cols;
-  const dy = (maxY - minY) / rows;
-  const cellArea = dx * dy;
+  if (maxX > minX && maxY > minY) {
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    const step = Math.max(20, Math.ceil(Math.sqrt((spanX * spanY) / 30000)));
+    const cols = Math.max(1, Math.ceil(spanX / step));
+    const rows = Math.max(1, Math.ceil(spanY / step));
+    const dx = spanX / cols;
+    const dy = spanY / rows;
+    const cellArea = dx * dy;
 
-  if (cellArea > 0.1) {
-    for (let i = 0; i < cols; i++) {
-      const px = minX + (i + 0.5) * dx;
-      for (let j = 0; j < rows; j++) {
-        const py = minY + (j + 0.5) * dy;
-        if (!isPointInsideRects(px, py, activeBoxes, 0)) continue;
-        if (roomPolygon && !isPointInPolygon(px, py, roomPolygon)) continue;
-        if (curvedObs.some((obs) => isPointInsideObstacle(obs, px, py, Lx, Ly, bounds))) {
-          areaMm2 += cellArea;
+    if (cellArea > 0.1) {
+      for (let i = 0; i < cols; i++) {
+        const px = minX + (i + 0.5) * dx;
+        for (let j = 0; j < rows; j++) {
+          const py = minY + (j + 0.5) * dy;
+          if (!isPointInsideRects(px, py, activeBoxes, 0)) continue;
+          if (roomPolygon && !isPointInPolygon(px, py, roomPolygon)) continue;
+          if (curvedObs.some((obs) => isPointInsideObstacle(obs, px, py, Lx, Ly, bounds))) {
+            areaMm2 += cellArea;
+          }
         }
       }
     }
@@ -437,20 +441,24 @@ function measureBlockedBoxesInsidePolygon(
   const maxY = Math.max(...blockingBoxes.map((b) => b.y2));
 
   let blockedAreaMm2 = 0;
-  const step = 20;
-  const cols = Math.max(1, Math.ceil((maxX - minX) / step));
-  const rows = Math.max(1, Math.ceil((maxY - minY) / step));
-  const dx = (maxX - minX) / cols;
-  const dy = (maxY - minY) / rows;
-  const cellArea = dx * dy;
+  if (maxX > minX && maxY > minY) {
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    const step = Math.max(20, Math.ceil(Math.sqrt((spanX * spanY) / 30000)));
+    const cols = Math.max(1, Math.ceil(spanX / step));
+    const rows = Math.max(1, Math.ceil(spanY / step));
+    const dx = spanX / cols;
+    const dy = spanY / rows;
+    const cellArea = dx * dy;
 
-  if (cellArea > 0.1) {
-    for (let i = 0; i < cols; i++) {
-      const px = minX + (i + 0.5) * dx;
-      for (let j = 0; j < rows; j++) {
-        const py = minY + (j + 0.5) * dy;
-        if (isPointInsideRects(px, py, blockingBoxes, 0) && isPointInPolygon(px, py, roomPolygon)) {
-          blockedAreaMm2 += cellArea;
+    if (cellArea > 0.1) {
+      for (let i = 0; i < cols; i++) {
+        const px = minX + (i + 0.5) * dx;
+        for (let j = 0; j < rows; j++) {
+          const py = minY + (j + 0.5) * dy;
+          if (isPointInsideRects(px, py, blockingBoxes, 0) && isPointInPolygon(px, py, roomPolygon)) {
+            blockedAreaMm2 += cellArea;
+          }
         }
       }
     }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calculator, Check, ChevronDown, ChevronUp, Download, RotateCcw, Save, Scissors } from 'lucide-react';
 import { calcolaComputoDaDimensioni } from '../engine/computoMetrico';
 import { optimizeCeilingCutting } from '../engine/cuttingOptimizer';
@@ -268,10 +268,25 @@ export const BomView: React.FC<BomViewProps> = ({
   );
 
   const hasGlobalPrices = Object.keys(companyProfile.globalPriceList || {}).length > 0;
+  const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
 
   const triggerNotice = (msg: string) => {
     setPriceNotice(msg);
-    window.setTimeout(() => setPriceNotice(null), 2400);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setPriceNotice(null);
+      noticeTimerRef.current = null;
+    }, 2400);
   };
 
   const handleSaveToGlobalList = () => {
@@ -298,6 +313,12 @@ export const BomView: React.FC<BomViewProps> = ({
     onUpdateRoom({ priceOverrides: {} });
   };
 
+  const sanitizeCsvCell = (raw: string | number): string => {
+    const str = String(raw ?? '');
+    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+
   const handleExportCsv = () => {
     const headers = [
       'Codice',
@@ -314,10 +335,10 @@ export const BomView: React.FC<BomViewProps> = ({
       'Totale EUR',
     ];
     const rows = filteredBom.map((item) => [
-      item.sku,
-      item.category,
-      `"${item.description.replace(/"/g, '""')}"`,
-      item.unit,
+      sanitizeCsvCell(item.sku),
+      sanitizeCsvCell(item.category),
+      sanitizeCsvCell(item.description),
+      sanitizeCsvCell(item.unit),
       item.netQty.toFixed(2),
       String(item.netPieces ?? Math.ceil(item.netQty)),
       item.wastePercent.toFixed(0),
@@ -336,12 +357,12 @@ export const BomView: React.FC<BomViewProps> = ({
 
     const summaryRows = [
       [],
-      ['RIEPILOGO', '', 'Totale Fornitura Materiali (IVA escl.)', '', '', '', '', '', '', '', '', totalCostAllCategories.toFixed(2)],
-      ['RIEPILOGO', '', `Manodopera Posa in Opera (${totalArea.toFixed(2)} m2 x ${companyProfile.laborPricePerM2.toFixed(2)} EUR/m2)`, '', '', '', '', '', '', '', '', laborTotal.toFixed(2)],
-      ['RIEPILOGO', '', `Sconto Applicato (${companyProfile.discountPercent}%)`, '', '', '', '', '', '', '', '', (-discountAmount).toFixed(2)],
-      ['RIEPILOGO', '', 'Imponibile Netto', '', '', '', '', '', '', '', '', taxableTotal.toFixed(2)],
-      ['RIEPILOGO', '', `IVA (${companyProfile.vatPercent}%)`, '', '', '', '', '', '', '', '', vatAmount.toFixed(2)],
-      ['RIEPILOGO', '', 'TOTALE COMPLESSIVO PREVENTIVO', '', '', '', '', '', '', '', '', grandTotal.toFixed(2)],
+      ['RIEPILOGO', '', sanitizeCsvCell('Totale Fornitura Materiali (IVA escl.)'), '', '', '', '', '', '', '', '', totalCostAllCategories.toFixed(2)],
+      ['RIEPILOGO', '', sanitizeCsvCell(`Manodopera Posa in Opera (${totalArea.toFixed(2)} m2 x ${companyProfile.laborPricePerM2.toFixed(2)} EUR/m2)`), '', '', '', '', '', '', '', '', laborTotal.toFixed(2)],
+      ['RIEPILOGO', '', sanitizeCsvCell(`Sconto Applicato (${companyProfile.discountPercent}%)`), '', '', '', '', '', '', '', '', (-discountAmount).toFixed(2)],
+      ['RIEPILOGO', '', sanitizeCsvCell('Imponibile Netto'), '', '', '', '', '', '', '', '', taxableTotal.toFixed(2)],
+      ['RIEPILOGO', '', sanitizeCsvCell(`IVA (${companyProfile.vatPercent}%)`), '', '', '', '', '', '', '', '', vatAmount.toFixed(2)],
+      ['RIEPILOGO', '', sanitizeCsvCell('TOTALE COMPLESSIVO PREVENTIVO'), '', '', '', '', '', '', '', '', grandTotal.toFixed(2)],
     ];
 
     const csv = '\uFEFF' + [headers.join(';'), ...rows.map((r) => r.join(';')), ...summaryRows.map((r) => r.join(';'))].join('\n');
@@ -349,9 +370,11 @@ export const BomView: React.FC<BomViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `computo_${project.code}_${scope === 'room' ? activeRoom.code : 'commessa'}.csv`;
+    const safeProjCode = project.code.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeRoomCode = (scope === 'room' ? activeRoom.code : 'commessa').replace(/[^a-zA-Z0-9_-]/g, '_');
+    a.download = `computo_${safeProjCode}_${safeRoomCode}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

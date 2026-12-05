@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Download,
@@ -48,6 +48,26 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(null);
   const [importMessage, setImportMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const importTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (importTimerRef.current !== null) {
+        window.clearTimeout(importTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showImportNotice = (msg: string) => {
+    setImportMessage(msg);
+    if (importTimerRef.current !== null) {
+      window.clearTimeout(importTimerRef.current);
+    }
+    importTimerRef.current = window.setTimeout(() => {
+      setImportMessage(null);
+      importTimerRef.current = null;
+    }, 3500);
+  };
 
   const filteredProjects = projects.filter((p) => {
     const q = query.trim().toLowerCase();
@@ -67,17 +87,21 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
     a.href = url;
     a.download = `archivio_struttura60_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      showImportNotice('File JSON troppo grande (massimo 5 MB).');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const res = importProjectsJson(String(reader.result || ''));
-      setImportMessage(res.ok ? 'Archivio importato' : res.error || 'Errore importazione');
-      setTimeout(() => setImportMessage(null), 3500);
+      showImportNotice(res.ok ? 'Archivio importato' : res.error || 'Errore importazione');
     };
     reader.readAsText(file);
     e.target.value = '';

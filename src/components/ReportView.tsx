@@ -401,7 +401,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-200">
               {activeResult.bom.map((item) => (
-                <tr key={item.sku}>
+                <tr key={`${item.sku}::${item.description}`}>
                   <td className="py-2 px-2 font-mono text-slate-600">{item.sku}</td>
                   <td className="py-2 px-2 text-slate-900">{item.description}</td>
                   <td className="py-2 px-2 text-right font-mono tabular-nums">
@@ -451,7 +451,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {projectAggregatedBom.map((item) => (
-                  <tr key={`proj-${item.sku}-${item.description}`}>
+                  <tr key={`proj-${item.sku}::${item.description}`}>
                     <td className="py-2 px-2 font-mono text-slate-600">{item.sku}</td>
                     <td className="py-2 px-2 text-slate-900">{item.description}</td>
                     <td className="py-2 px-2 text-right font-mono tabular-nums">
