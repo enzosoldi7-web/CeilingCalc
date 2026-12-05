@@ -85,6 +85,12 @@ interface MeasureLine {
   y2: number;
 }
 
+let cadSeq = 0;
+function nextCadId(prefix: string): string {
+  cadSeq += 1;
+  return `${prefix}-${Date.now()}-${cadSeq}`;
+}
+
 interface MeasureSession {
   kind: 'measure';
   x1: number;
@@ -893,7 +899,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       setDragDraft(updated);
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (e: PointerEvent) => {
       const session = dragRef.current;
       const obsDraft = dragDraftRef.current;
       const wDraft = wallDraftRef.current;
@@ -916,12 +922,16 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       setObserverDraft(null);
       setOpeningDraft(null);
 
+      if (e.type === 'pointercancel') {
+        return;
+      }
+
       if (session?.kind === 'measure' && mDraft) {
         const mLen = Math.hypot(mDraft.x2 - mDraft.x1, mDraft.y2 - mDraft.y1);
         if (mLen >= 60) {
           setMeasurements((prev) => [
             ...prev.slice(-7),
-            { ...mDraft, id: `m-${Date.now()}` },
+            { ...mDraft, id: nextCadId('m') },
           ]);
         }
         return;
@@ -938,7 +948,7 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           const thick = dwDraft.thicknessMm || 150;
           const count = obstacles.filter((o) => o.type === 'muro').length + 1;
           const newWall: RoomObstacle = {
-            id: `obs-${Date.now()}`,
+            id: nextCadId('obs'),
             type: 'muro',
             shape: 'rect',
             label: `Muro ${count}`,
@@ -1033,10 +1043,28 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           patch.curvedWalls = wDraft.curvedWalls;
         }
         if (wDraft.shiftObsX !== 0 || wDraft.shiftObsY !== 0) {
+          const nextGeom = buildRoomGeometryFromParams(
+            wDraft.shape ?? room.shape,
+            wDraft.lengthMm,
+            wDraft.widthMm,
+            wDraft.cutLengthMm,
+            wDraft.cutWidthMm,
+            room.cutCorner || 'top-right',
+            wDraft.curvedWalls ?? room.curvedWalls,
+            16,
+            wDraft.customVertices ?? room.customVertices,
+            wDraft.customWallBulges ?? room.customWallBulges
+          );
+          const bMinX = Math.round(Math.min(0, nextGeom.bounds.minX));
+          const bMaxX = Math.round(Math.max(wDraft.lengthMm, nextGeom.bounds.maxX));
+          const bMinY = Math.round(Math.min(0, nextGeom.bounds.minY));
+          const bMaxY = Math.round(Math.max(wDraft.widthMm, nextGeom.bounds.maxY));
+          const spanX = Math.max(100, bMaxX - bMinX);
+          const spanY = Math.max(100, bMaxY - bMinY);
           patch.obstacles = obstacles.map((o) => ({
             ...o,
-            xMm: Math.max(0, Math.min(wDraft.lengthMm - Math.min(o.widthMm, wDraft.lengthMm), o.xMm + wDraft.shiftObsX)),
-            yMm: Math.max(0, Math.min(wDraft.widthMm - Math.min(o.depthMm, wDraft.widthMm), o.yMm + wDraft.shiftObsY)),
+            xMm: Math.max(bMinX, Math.min(bMaxX - Math.min(o.widthMm, spanX), o.xMm + wDraft.shiftObsX)),
+            yMm: Math.max(bMinY, Math.min(bMaxY - Math.min(o.depthMm, spanY), o.yMm + wDraft.shiftObsY)),
           }));
         }
         onUpdateRoom(patch);
@@ -1494,9 +1522,9 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Struttura60_${room.code.replace(/[^a-zA-Z0-9_-]/g, '_')}.dxf`;
+    a.download = `CeilingCalc_${room.code.replace(/[^a-zA-Z0-9_-]/g, '_')}.dxf`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const tools: Array<{ id: ToolMode; label: string; icon: React.ReactNode }> = [
@@ -3060,12 +3088,19 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
               }
               if (hoveredVertexIdx !== null || selectedVertexIdx !== null) {
                 const vIdx = hoveredVertexIdx ?? selectedVertexIdx!;
-                const vList = getDefaultCustomVerticesForRoom({
-                  ...room,
-                  shape: activeShape,
-                  lengthMm: Lx,
-                  widthMm: Ly,
-                });
+                const vList =
+                  activeCustomVertices && activeCustomVertices.length >= 3
+                    ? activeShape === 'custom'
+                      ? activeCustomVertices
+                      : ensureClockwiseVertices(activeCustomVertices)
+                    : getDefaultCustomVerticesForRoom({
+                        ...room,
+                        shape: activeShape,
+                        lengthMm: Lx,
+                        widthMm: Ly,
+                        cutLengthMm: activeCutLx,
+                        cutWidthMm: activeCutLy,
+                      });
                 const vPt = vList[vIdx];
                 return (
                   <span className="inline-flex items-center gap-2 text-sky-800 font-medium">

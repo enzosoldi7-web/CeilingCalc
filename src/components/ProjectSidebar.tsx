@@ -85,7 +85,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `archivio_struttura60_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `archivio_ceilingcalc_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };

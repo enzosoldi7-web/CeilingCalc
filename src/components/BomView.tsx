@@ -66,7 +66,6 @@ export const BomView: React.FC<BomViewProps> = ({
   const summaryComputo = useMemo(() => {
     if (scope === 'room') return activeResult.computoMetrico;
     const acc = {
-      scartoPercent: activeRoom.wastePercent,
       pannelliNetti: 0,
       pannelliScarto: 0,
       pannelliM2Netti: 0,
@@ -87,12 +86,19 @@ export const BomView: React.FC<BomViewProps> = ({
       angolariBarreScarto: 0,
       pendiniNetti: 0,
       pendiniScarto: 0,
-      plenumMm: activeResult.effectivePlenumMm,
-      taglioPendinoMm: activeResult.hangerCutLengthMm,
+      weightedPlenumSum: 0,
+      weightedCutSum: 0,
+      totalAreaForWeight: 0,
+      weightedWasteSum: 0,
     };
 
-    for (const { result } of projectRoomResults) {
+    const mainBarLengths = new Set<number>();
+    const wallBarLengths = new Set<number>();
+    const hangerSpacings = new Set<number>();
+
+    for (const { room: r, result } of projectRoomResults) {
       const cm = result.computoMetrico;
+      const area = Math.max(0, result.areaNetM2);
       acc.pannelliNetti += cm.pannelli60x60.pezziNetti;
       acc.pannelliScarto += cm.pannelli60x60.pezziConScarto;
       acc.pannelliM2Netti += cm.pannelli60x60.m2Netti;
@@ -113,19 +119,53 @@ export const BomView: React.FC<BomViewProps> = ({
       acc.angolariBarreScarto += cm.angolariPerimetrali.barreConScarto;
       acc.pendiniNetti += cm.pendini.pezziNetti;
       acc.pendiniScarto += cm.pendini.pezziConScarto;
+
+      acc.weightedPlenumSum += result.effectivePlenumMm * area;
+      acc.weightedCutSum += result.hangerCutLengthMm * Math.max(1, cm.pendini.pezziNetti);
+      acc.weightedWasteSum += cm.scartoPercent * area;
+      acc.totalAreaForWeight += area;
+
+      mainBarLengths.add(cm.profiliPrimari.lunghezzaBarraMm);
+      wallBarLengths.add(cm.angolariPerimetrali.lunghezzaBarraMm);
+      hangerSpacings.add(r.hangerSpacingMm);
     }
+
+    const effectiveWaste =
+      acc.totalAreaForWeight > 0
+        ? Math.round((acc.weightedWasteSum / acc.totalAreaForWeight) * 10) / 10
+        : activeRoom.wastePercent;
+    const avgPlenumMm =
+      acc.totalAreaForWeight > 0
+        ? Math.round(acc.weightedPlenumSum / acc.totalAreaForWeight)
+        : activeResult.effectivePlenumMm;
+    const avgCutLenMm =
+      acc.pendiniNetti > 0
+        ? Math.round(acc.weightedCutSum / acc.pendiniNetti)
+        : activeResult.hangerCutLengthMm;
+    const mainBarLenMm =
+      mainBarLengths.size === 1
+        ? Array.from(mainBarLengths)[0]
+        : activeResult.resolvedProfile?.mainLengthMm || 3600;
+    const wallBarLenMm =
+      wallBarLengths.size === 1
+        ? Array.from(wallBarLengths)[0]
+        : activeResult.resolvedWallAngle?.lengthMm || 3000;
+    const hangerStepMm =
+      hangerSpacings.size === 1
+        ? Array.from(hangerSpacings)[0]
+        : activeRoom.hangerSpacingMm;
 
     return {
       dimensioni: {
         lunghezzaM: 0,
         larghezzaM: 0,
-        superficieNettaM2: projectRoomResults.reduce((s, r) => s + r.result.areaNetM2, 0),
+        superficieNettaM2: acc.totalAreaForWeight,
         perimetroNettoM: acc.angolariMetriNetti,
-        plenumMm: acc.plenumMm,
-        taglioPendinoMm: acc.taglioPendinoMm,
+        plenumMm: avgPlenumMm,
+        taglioPendinoMm: avgCutLenMm,
       },
-      scartoPercent: acc.scartoPercent,
-      fattoreScarto: 1 + acc.scartoPercent / 100,
+      scartoPercent: effectiveWaste,
+      fattoreScarto: 1 + effectiveWaste / 100,
       pannelli60x60: {
         interi: projectRoomResults.reduce((s, r) => s + r.result.fullTileCount, 0),
         tagliati: projectRoomResults.reduce((s, r) => s + r.result.cutTileCount, 0),
@@ -139,7 +179,8 @@ export const BomView: React.FC<BomViewProps> = ({
         m2ConScarto: acc.pannelliM2Scarto,
       },
       profiliPrimari: {
-        lunghezzaBarraMm: 3600,
+        lunghezzaBarraMm: mainBarLenMm,
+        mixedBarLengths: mainBarLengths.size > 1,
         numeroLinee: projectRoomResults.reduce((s, r) => s + r.result.mainRunners.length, 0),
         metriNetti: acc.primariMetriNetti,
         metriConScarto: acc.primariMetriScarto,
@@ -157,17 +198,18 @@ export const BomView: React.FC<BomViewProps> = ({
         metriConScarto: acc.secondariMetriScarto,
       },
       angolariPerimetrali: {
-        lunghezzaBarraMm: 3000,
+        lunghezzaBarraMm: wallBarLenMm,
+        mixedBarLengths: wallBarLengths.size > 1,
         metriNetti: acc.angolariMetriNetti,
         metriConScarto: acc.angolariMetriScarto,
         barreNetti: acc.angolariBarreNetti,
         barreConScarto: acc.angolariBarreScarto,
       },
       pendini: {
-        passoMm: activeRoom.hangerSpacingMm,
+        passoMm: hangerStepMm,
         pezziNetti: acc.pendiniNetti,
         pezziConScarto: acc.pendiniScarto,
-        taglioStimatoMm: acc.taglioPendinoMm,
+        taglioStimatoMm: avgCutLenMm,
       },
     };
   }, [scope, activeResult, activeRoom.wastePercent, activeRoom.hangerSpacingMm, projectRoomResults]);
@@ -222,7 +264,7 @@ export const BomView: React.FC<BomViewProps> = ({
   const cuttingSummary = useMemo(() => {
     if (scope === 'room') {
       const mainBarLen = activeResult.resolvedProfile?.mainLengthMm || 3600;
-      return optimizeCeilingCutting(activeResult, mainBarLen);
+      return { ...optimizeCeilingCutting(activeResult, mainBarLen), mixedBarLengths: false };
     }
     let cutCellsCount = 0;
     let naivePanels = 0;
@@ -232,8 +274,10 @@ export const BomView: React.FC<BomViewProps> = ({
     let barsUsed = 0;
     let stockMeters = 0;
     let reusableOffcutsCount = 0;
+    const barLengths = new Set<number>();
     for (const { result } of projectRoomResults) {
       const mainBarLen = result.resolvedProfile?.mainLengthMm || 3600;
+      barLengths.add(mainBarLen);
       const opt = optimizeCeilingCutting(result, mainBarLen);
       cutCellsCount += opt.tiles.cutCellsCount;
       naivePanels += opt.tiles.naivePanels;
@@ -248,10 +292,15 @@ export const BomView: React.FC<BomViewProps> = ({
     const panelReusePercent = cutCellsCount > 0 ? (recoveredPanels / cutCellsCount) * 100 : 0;
     const realWastePercent =
       stockMeters > 0 ? Math.max(0, ((stockMeters - netMeters) / stockMeters) * 100) : 0;
+    const effectiveBarLen =
+      barLengths.size === 1
+        ? Array.from(barLengths)[0]
+        : activeResult.resolvedProfile?.mainLengthMm || 3600;
     return {
+      mixedBarLengths: barLengths.size > 1,
       tiles: { cutCellsCount, naivePanels, optimizedPanels, recoveredPanels, panelReusePercent },
       mainRunners: {
-        stockBarLengthMm: 3600,
+        stockBarLengthMm: effectiveBarLen,
         segmentCount,
         netMeters,
         barsUsed,
@@ -260,7 +309,7 @@ export const BomView: React.FC<BomViewProps> = ({
         reusableOffcutsCount,
       },
     };
-  }, [scope, activeResult, activeRoom.profileSystemId, projectRoomResults]);
+  }, [scope, activeResult, projectRoomResults]);
 
   const totalCostAllCategories = useMemo(
     () => aggregatedBom.reduce((s, i) => s + i.totalPrice, 0),
@@ -299,8 +348,17 @@ export const BomView: React.FC<BomViewProps> = ({
   };
 
   const handlePriceChange = (sku: string, valueStr: string) => {
-    const val = parseFloat(valueStr);
-    if (Number.isNaN(val) || val < 0) return;
+    if (
+      !sku ||
+      sku.length > 64 ||
+      sku === '__proto__' ||
+      sku === 'constructor' ||
+      sku === 'prototype'
+    ) {
+      return;
+    }
+    const val = Number(valueStr);
+    if (!Number.isFinite(val) || val < 0 || val > 1000000) return;
     onUpdateRoom({
       priceOverrides: {
         ...activeRoom.priceOverrides,
@@ -359,7 +417,7 @@ export const BomView: React.FC<BomViewProps> = ({
       [],
       ['RIEPILOGO', '', sanitizeCsvCell('Totale Fornitura Materiali (IVA escl.)'), '', '', '', '', '', '', '', '', totalCostAllCategories.toFixed(2)],
       ['RIEPILOGO', '', sanitizeCsvCell(`Manodopera Posa in Opera (${totalArea.toFixed(2)} m2 x ${companyProfile.laborPricePerM2.toFixed(2)} EUR/m2)`), '', '', '', '', '', '', '', '', laborTotal.toFixed(2)],
-      ['RIEPILOGO', '', sanitizeCsvCell(`Sconto Applicato (${companyProfile.discountPercent}%)`), '', '', '', '', '', '', '', '', (-discountAmount).toFixed(2)],
+      ['RIEPILOGO', '', sanitizeCsvCell(`Sconto Applicato (${companyProfile.discountPercent}%)`), '', '', '', '', '', '', '', '', sanitizeCsvCell((-discountAmount).toFixed(2))],
       ['RIEPILOGO', '', sanitizeCsvCell('Imponibile Netto'), '', '', '', '', '', '', '', '', taxableTotal.toFixed(2)],
       ['RIEPILOGO', '', sanitizeCsvCell(`IVA (${companyProfile.vatPercent}%)`), '', '', '', '', '', '', '', '', vatAmount.toFixed(2)],
       ['RIEPILOGO', '', sanitizeCsvCell('TOTALE COMPLESSIVO PREVENTIVO'), '', '', '', '', '', '', '', '', grandTotal.toFixed(2)],
@@ -449,7 +507,13 @@ export const BomView: React.FC<BomViewProps> = ({
           </div>
 
           <div className="p-3.5">
-            <div className="text-xs text-slate-500">Profili Primari (3600 mm)</div>
+            <div className="text-xs text-slate-500">
+              Profili Primari (
+              {'mixedBarLengths' in summaryComputo.profiliPrimari && summaryComputo.profiliPrimari.mixedBarLengths
+                ? 'varie lunghezze'
+                : `${summaryComputo.profiliPrimari.lunghezzaBarraMm} mm`}
+              )
+            </div>
             <div className="mt-1 font-mono tabular-nums text-lg font-bold text-slate-900">
               {summaryComputo.profiliPrimari.barreConScarto} barre
             </div>
@@ -469,7 +533,13 @@ export const BomView: React.FC<BomViewProps> = ({
           </div>
 
           <div className="p-3.5">
-            <div className="text-xs text-slate-500">Angolari Perimetrali (3 m)</div>
+            <div className="text-xs text-slate-500">
+              Angolari Perimetrali (
+              {'mixedBarLengths' in summaryComputo.angolariPerimetrali && summaryComputo.angolariPerimetrali.mixedBarLengths
+                ? 'varie'
+                : `${summaryComputo.angolariPerimetrali.lunghezzaBarraMm} mm`}
+              )
+            </div>
             <div className="mt-1 font-mono tabular-nums text-lg font-bold text-slate-900">
               {summaryComputo.angolariPerimetrali.barreConScarto} barre
             </div>
@@ -839,7 +909,11 @@ export const BomView: React.FC<BomViewProps> = ({
             </h3>
           </div>
           <span className="text-[11px] text-slate-500">
-            Accoppiamento ritagli 2D (lama 4 mm) + bin-packing lineare FFD barre 3600 mm (lama 3 mm)
+            Accoppiamento ritagli 2D (lama 4 mm) + bin-packing lineare FFD barre{' '}
+            {cuttingSummary.mixedBarLengths
+              ? '(miste per locale)'
+              : `${cuttingSummary.mainRunners.stockBarLengthMm} mm`}{' '}
+            (lama 3 mm)
           </span>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200">
@@ -861,7 +935,11 @@ export const BomView: React.FC<BomViewProps> = ({
 
           <div className="p-3.5 space-y-1">
             <div className="text-xs font-medium text-slate-600">
-              Taglio Lineare Barre Portanti ({cuttingSummary.mainRunners.stockBarLengthMm} mm)
+              Taglio Lineare Barre Portanti (
+              {cuttingSummary.mixedBarLengths
+                ? 'varie lunghezze'
+                : `${cuttingSummary.mainRunners.stockBarLengthMm} mm`}
+              )
             </div>
             <div className="font-mono tabular-nums text-sm text-slate-900">
               <strong className="text-base">{cuttingSummary.mainRunners.barsUsed}</strong> barre reali (
@@ -904,9 +982,12 @@ export const BomView: React.FC<BomViewProps> = ({
                     max={500}
                     step={0.5}
                     value={companyProfile.laborPricePerM2}
-                    onChange={(e) =>
-                      onUpdateCompanyProfile({ laborPricePerM2: Math.max(0, Number(e.target.value) || 0) })
-                    }
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      onUpdateCompanyProfile({
+                        laborPricePerM2: Number.isFinite(n) ? Math.max(0, Math.min(500, n)) : 0,
+                      });
+                    }}
                     className="w-16 text-right font-mono tabular-nums font-semibold bg-white border border-slate-200 rounded px-1.5 py-0.5"
                   />
                 </label>
@@ -918,11 +999,12 @@ export const BomView: React.FC<BomViewProps> = ({
                     max={80}
                     step={1}
                     value={companyProfile.discountPercent}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
                       onUpdateCompanyProfile({
-                        discountPercent: Math.max(0, Math.min(80, Number(e.target.value) || 0)),
-                      })
-                    }
+                        discountPercent: Number.isFinite(n) ? Math.max(0, Math.min(80, n)) : 0,
+                      });
+                    }}
                     className="w-14 text-right font-mono tabular-nums font-semibold bg-white border border-slate-200 rounded px-1.5 py-0.5"
                   />
                 </label>
@@ -934,11 +1016,12 @@ export const BomView: React.FC<BomViewProps> = ({
                     max={50}
                     step={1}
                     value={companyProfile.vatPercent}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
                       onUpdateCompanyProfile({
-                        vatPercent: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
-                      })
-                    }
+                        vatPercent: Number.isFinite(n) ? Math.max(0, Math.min(50, n)) : 0,
+                      });
+                    }}
                     className="w-14 text-right font-mono tabular-nums font-semibold bg-white border border-slate-200 rounded px-1.5 py-0.5"
                   />
                 </label>

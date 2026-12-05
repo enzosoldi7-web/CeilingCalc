@@ -504,7 +504,7 @@ const EMPTY_ANCHOR_FALLBACK: AnchorPreset = {
 
 const EMPTY_WALL_ANGLE_FALLBACK: WallAnglePreset = {
   id: 'missing-wall-angle',
-  sku: 'AS3000W',
+  sku: 'N/D',
   name: 'Nessuna cornice perimetrale selezionata nel catalogo',
   catalogLine: 'Catalogo vuoto',
   faceWidthMm: 24,
@@ -515,6 +515,39 @@ const EMPTY_WALL_ANGLE_FALLBACK: WallAnglePreset = {
   packSize: 40,
   unitPrice: 0,
 };
+
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeCatalogKey(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed || UNSAFE_OBJECT_KEYS.has(trimmed) || trimmed.length > 128) return fallback;
+  return trimmed;
+}
+
+function isValidCatalogId(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && trimmed.length <= 128 && !UNSAFE_OBJECT_KEYS.has(trimmed);
+}
+
+function finiteRange(raw: unknown, min: number, max: number, fallback: number): number {
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
+    return fallback;
+  }
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+function optionalFiniteRange(raw: unknown, min: number, max: number): number | undefined {
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
+    return undefined;
+  }
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return undefined;
+  return Math.max(min, Math.min(max, num));
+}
 
 export function cloneArticlesCatalog(cat: ArticlesCatalog): ArticlesCatalog {
   return {
@@ -527,126 +560,169 @@ export function cloneArticlesCatalog(cat: ArticlesCatalog): ArticlesCatalog {
 }
 
 export function normalizeArticlesCatalog(raw: unknown): ArticlesCatalog {
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG);
   }
   const obj = raw as Partial<ArticlesCatalog>;
   const safePanels: PanelPreset[] = Array.isArray(obj.panels)
     ? obj.panels
-        .filter((p) => p && typeof p === 'object' && p.id)
-        .map((p) => ({
-          id: String(p.id),
-          sku: String(p.sku || p.id),
-          name: String(p.name || 'Pannello Akifix'),
-          catalogLine: String(p.catalogLine || 'Akifix Ceiling'),
-          material: String(p.material || 'Fibra minerale'),
-          edgeType: p.edgeType ? String(p.edgeType) : 'Lay-on',
-          thicknessMm: Math.max(0.4, Number(p.thicknessMm) || 13),
-          weightKgM2: Math.max(0.5, Number(p.weightKgM2) || 3.5),
-          packTiles: Math.max(1, Math.round(Number(p.packTiles) || 16)),
-          unitPriceM2: Math.max(0, Number(p.unitPriceM2) || 0),
-          fireClass: p.fireClass ? String(p.fireClass) : undefined,
-          humidityResistance: p.humidityResistance ? String(p.humidityResistance) : undefined,
-          acousticAlphaW:
-            p.acousticAlphaW !== undefined && !Number.isNaN(Number(p.acousticAlphaW))
-              ? Number(p.acousticAlphaW)
-              : undefined,
-          cacDb:
-            p.cacDb !== undefined && !Number.isNaN(Number(p.cacDb))
-              ? Number(p.cacDb)
-              : undefined,
-          standardRef: p.standardRef ? String(p.standardRef) : undefined,
-          notes: p.notes ? String(p.notes) : undefined,
-        }))
+        .filter((p): p is PanelPreset => Boolean(p && typeof p === 'object' && !Array.isArray(p) && isValidCatalogId(p.id)))
+        .map((p) => {
+          const id = p.id.trim();
+          const cacVal = optionalFiniteRange(p.cacDb, 0, 120);
+          return {
+            id,
+            sku: safeCatalogKey(p.sku, id),
+            name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : 'Pannello Akifix',
+            catalogLine:
+              typeof p.catalogLine === 'string' && p.catalogLine.trim()
+                ? p.catalogLine.trim()
+                : 'Akifix Ceiling',
+            material:
+              typeof p.material === 'string' && p.material.trim()
+                ? p.material.trim()
+                : 'Fibra minerale',
+            edgeType: typeof p.edgeType === 'string' && p.edgeType.trim() ? p.edgeType.trim() : 'Lay-on',
+            thicknessMm: finiteRange(p.thicknessMm, 0.4, 200, 13),
+            weightKgM2: finiteRange(p.weightKgM2, 0.5, 100, 3.5),
+            packTiles: Math.round(finiteRange(p.packTiles, 1, 1000, 16)),
+            unitPriceM2: finiteRange(p.unitPriceM2, 0, 100000, 0),
+            fireClass: typeof p.fireClass === 'string' && p.fireClass.trim() ? p.fireClass.trim() : undefined,
+            humidityResistance:
+              typeof p.humidityResistance === 'string' && p.humidityResistance.trim()
+                ? p.humidityResistance.trim()
+                : undefined,
+            acousticAlphaW: optionalFiniteRange(p.acousticAlphaW, 0, 1),
+            cacDb: cacVal !== undefined ? Math.round(cacVal) : undefined,
+            standardRef:
+              typeof p.standardRef === 'string' && p.standardRef.trim() ? p.standardRef.trim() : undefined,
+            notes: typeof p.notes === 'string' && p.notes.trim() ? p.notes.trim() : undefined,
+          };
+        })
     : cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG).panels;
 
   const safeProfiles: ProfilePreset[] = Array.isArray(obj.profiles)
     ? obj.profiles
-        .filter((p) => p && typeof p === 'object' && p.id)
-        .map((p) => ({
-          id: String(p.id),
-          name: String(p.name || 'Profilo Akifix'),
-          catalogLine: String(p.catalogLine || 'Akifix Star Line™'),
-          seriesLabel: String(p.seriesLabel || p.id),
-          faceWidthMm: Math.max(10, Number(p.faceWidthMm) || 24),
-          mainHeightMm: Math.max(20, Number(p.mainHeightMm) || 38),
-          mainLengthMm: Math.max(1200, Number(p.mainLengthMm) || 3600),
-          mainSku: String(p.mainSku || `${p.id}-3600`),
-          cross1200Sku: String(p.cross1200Sku || `${p.id}-1200`),
-          cross600Sku: String(p.cross600Sku || `${p.id}-0600`),
-          mainPackSize: Math.max(1, Math.round(Number(p.mainPackSize) || 25)),
-          cross1200PackSize: Math.max(1, Math.round(Number(p.cross1200PackSize) || 50)),
-          cross600PackSize: Math.max(1, Math.round(Number(p.cross600PackSize) || 75)),
-          mainUnitPrice: Math.max(0, Number(p.mainUnitPrice) || 0),
-          cross1200UnitPrice: Math.max(0, Number(p.cross1200UnitPrice) || 0),
-          cross600UnitPrice: Math.max(0, Number(p.cross600UnitPrice) || 0),
-          ixMainMm4: Math.max(1000, Number(p.ixMainMm4) || 18600),
-          ixCross1200Mm4: Math.max(1000, Number(p.ixCross1200Mm4) || 13400),
-          selfWeightKgM2: Math.max(0.2, Number(p.selfWeightKgM2) || 1.0),
-          maxLoadKgM2At1200: Math.max(2, Number(p.maxLoadKgM2At1200) || 15.0),
-          maxCrossLoadKg: Math.max(2, Number(p.maxCrossLoadKg) || 16.0),
-          fireClass: p.fireClass ? String(p.fireClass) : undefined,
-          loadClass: p.loadClass ? String(p.loadClass) : undefined,
-          notes: p.notes ? String(p.notes) : undefined,
-        }))
+        .filter((p): p is ProfilePreset => Boolean(p && typeof p === 'object' && !Array.isArray(p) && isValidCatalogId(p.id)))
+        .map((p) => {
+          const id = p.id.trim();
+          return {
+            id,
+            name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : 'Profilo Akifix',
+            catalogLine:
+              typeof p.catalogLine === 'string' && p.catalogLine.trim()
+                ? p.catalogLine.trim()
+                : 'Akifix Star Line™',
+            seriesLabel: safeCatalogKey(p.seriesLabel, id),
+            faceWidthMm: finiteRange(p.faceWidthMm, 10, 100, 24),
+            mainHeightMm: finiteRange(p.mainHeightMm, 20, 150, 38),
+            mainLengthMm: finiteRange(p.mainLengthMm, 1200, 10000, 3600),
+            mainSku: safeCatalogKey(p.mainSku, `${id}-3600`),
+            cross1200Sku: safeCatalogKey(p.cross1200Sku, `${id}-1200`),
+            cross600Sku: safeCatalogKey(p.cross600Sku, `${id}-0600`),
+            mainPackSize: Math.round(finiteRange(p.mainPackSize, 1, 1000, 25)),
+            cross1200PackSize: Math.round(finiteRange(p.cross1200PackSize, 1, 1000, 50)),
+            cross600PackSize: Math.round(finiteRange(p.cross600PackSize, 1, 1000, 75)),
+            mainUnitPrice: finiteRange(p.mainUnitPrice, 0, 100000, 0),
+            cross1200UnitPrice: finiteRange(p.cross1200UnitPrice, 0, 100000, 0),
+            cross600UnitPrice: finiteRange(p.cross600UnitPrice, 0, 100000, 0),
+            ixMainMm4: finiteRange(p.ixMainMm4, 1000, 1000000, 18600),
+            ixCross1200Mm4: finiteRange(p.ixCross1200Mm4, 1000, 1000000, 13400),
+            selfWeightKgM2: finiteRange(p.selfWeightKgM2, 0.2, 20, 1.0),
+            maxLoadKgM2At1200: finiteRange(p.maxLoadKgM2At1200, 2, 200, 15.0),
+            maxCrossLoadKg: finiteRange(p.maxCrossLoadKg, 2, 200, 16.0),
+            fireClass: typeof p.fireClass === 'string' && p.fireClass.trim() ? p.fireClass.trim() : undefined,
+            loadClass: typeof p.loadClass === 'string' && p.loadClass.trim() ? p.loadClass.trim() : undefined,
+            notes: typeof p.notes === 'string' && p.notes.trim() ? p.notes.trim() : undefined,
+          };
+        })
     : cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG).profiles;
 
   const safeHangers: HangerPreset[] = Array.isArray(obj.hangers)
     ? obj.hangers
-        .filter((h) => h && typeof h === 'object' && h.id)
-        .map((h) => ({
-          id: String(h.id),
-          sku: String(h.sku || h.id),
-          name: String(h.name || 'Sospensione Akifix'),
-          catalogLine: String(h.catalogLine || 'Akifix Ceiling NAMCSU'),
-          capacityKg: Math.max(5, Number(h.capacityKg) || 40),
-          wireDiameterMm:
-            h.wireDiameterMm !== undefined ? Math.max(0, Number(h.wireDiameterMm)) : undefined,
-          adjustmentRangeMm: h.adjustmentRangeMm ? String(h.adjustmentRangeMm) : undefined,
-          packSize: Math.max(1, Math.round(Number(h.packSize) || 100)),
-          unitPrice: Math.max(0, Number(h.unitPrice) || 0),
-          standardRef: h.standardRef ? String(h.standardRef) : undefined,
-          notes: h.notes ? String(h.notes) : undefined,
-        }))
+        .filter((h): h is HangerPreset => Boolean(h && typeof h === 'object' && !Array.isArray(h) && isValidCatalogId(h.id)))
+        .map((h) => {
+          const id = h.id.trim();
+          return {
+            id,
+            sku: safeCatalogKey(h.sku, id),
+            name: typeof h.name === 'string' && h.name.trim() ? h.name.trim() : 'Sospensione Akifix',
+            catalogLine:
+              typeof h.catalogLine === 'string' && h.catalogLine.trim()
+                ? h.catalogLine.trim()
+                : 'Akifix Ceiling NAMCSU',
+            capacityKg: finiteRange(h.capacityKg, 5, 1000, 40),
+            wireDiameterMm: optionalFiniteRange(h.wireDiameterMm, 0, 50),
+            adjustmentRangeMm:
+              typeof h.adjustmentRangeMm === 'string' && h.adjustmentRangeMm.trim()
+                ? h.adjustmentRangeMm.trim()
+                : undefined,
+            packSize: Math.round(finiteRange(h.packSize, 1, 5000, 100)),
+            unitPrice: finiteRange(h.unitPrice, 0, 100000, 0),
+            standardRef:
+              typeof h.standardRef === 'string' && h.standardRef.trim() ? h.standardRef.trim() : undefined,
+            notes: typeof h.notes === 'string' && h.notes.trim() ? h.notes.trim() : undefined,
+          };
+        })
     : cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG).hangers;
 
   const safeAnchors: AnchorPreset[] = Array.isArray(obj.anchors)
     ? obj.anchors
-        .filter((a) => a && typeof a === 'object' && a.id)
-        .map((a) => ({
-          id: String(a.id),
-          sku: String(a.sku || a.id),
-          name: String(a.name || 'Fissaggio Akifix'),
-          catalogLine: String(a.catalogLine || 'Akifix Fissaggi NF'),
-          capacityKg: Math.max(5, Number(a.capacityKg) || 45),
-          substrate: a.substrate ? String(a.substrate) : undefined,
-          dimensionsLabel: a.dimensionsLabel ? String(a.dimensionsLabel) : undefined,
-          packSize: Math.max(1, Math.round(Number(a.packSize) || 100)),
-          unitPrice: Math.max(0, Number(a.unitPrice) || 0),
-          standardRef: a.standardRef ? String(a.standardRef) : undefined,
-          notes: a.notes ? String(a.notes) : undefined,
-        }))
+        .filter((a): a is AnchorPreset => Boolean(a && typeof a === 'object' && !Array.isArray(a) && isValidCatalogId(a.id)))
+        .map((a) => {
+          const id = a.id.trim();
+          return {
+            id,
+            sku: safeCatalogKey(a.sku, id),
+            name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : 'Fissaggio Akifix',
+            catalogLine:
+              typeof a.catalogLine === 'string' && a.catalogLine.trim()
+                ? a.catalogLine.trim()
+                : 'Akifix Fissaggi NF',
+            capacityKg: finiteRange(a.capacityKg, 5, 1000, 45),
+            substrate: typeof a.substrate === 'string' && a.substrate.trim() ? a.substrate.trim() : undefined,
+            dimensionsLabel:
+              typeof a.dimensionsLabel === 'string' && a.dimensionsLabel.trim()
+                ? a.dimensionsLabel.trim()
+                : undefined,
+            packSize: Math.round(finiteRange(a.packSize, 1, 5000, 100)),
+            unitPrice: finiteRange(a.unitPrice, 0, 100000, 0),
+            standardRef:
+              typeof a.standardRef === 'string' && a.standardRef.trim() ? a.standardRef.trim() : undefined,
+            notes: typeof a.notes === 'string' && a.notes.trim() ? a.notes.trim() : undefined,
+          };
+        })
     : cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG).anchors;
 
   const safeWallAngles: WallAnglePreset[] = Array.isArray(obj.wallAngles)
     ? obj.wallAngles
-        .filter((w) => w && typeof w === 'object' && w.id)
-        .map((w) => ({
-          id: String(w.id),
-          sku: String(w.sku || w.id),
-          name: String(w.name || 'Cornice Perimetrale Akifix'),
-          catalogLine: String(w.catalogLine || 'Akifix Star Line™'),
-          faceWidthMm: Math.max(12, Number(w.faceWidthMm) || 24),
-          heightMm: Math.max(12, Number(w.heightMm) || 24),
-          thicknessMm: Math.max(0.2, Number(w.thicknessMm) || 0.4),
-          lengthMm: Math.max(1000, Number(w.lengthMm) || 3000),
-          colorName: String(w.colorName || 'Bianco'),
-          packSize: Math.max(1, Math.round(Number(w.packSize) || 40)),
-          unitPrice: Math.max(0, Number(w.unitPrice) || 0),
-          fireClass: w.fireClass ? String(w.fireClass) : undefined,
-          standardRef: w.standardRef ? String(w.standardRef) : undefined,
-          notes: w.notes ? String(w.notes) : undefined,
-        }))
+        .filter((w): w is WallAnglePreset => Boolean(w && typeof w === 'object' && !Array.isArray(w) && isValidCatalogId(w.id)))
+        .map((w) => {
+          const id = w.id.trim();
+          return {
+            id,
+            sku: safeCatalogKey(w.sku, id),
+            name:
+              typeof w.name === 'string' && w.name.trim()
+                ? w.name.trim()
+                : 'Cornice Perimetrale Akifix',
+            catalogLine:
+              typeof w.catalogLine === 'string' && w.catalogLine.trim()
+                ? w.catalogLine.trim()
+                : 'Akifix Star Line™',
+            faceWidthMm: finiteRange(w.faceWidthMm, 12, 100, 24),
+            heightMm: finiteRange(w.heightMm, 12, 100, 24),
+            thicknessMm: finiteRange(w.thicknessMm, 0.2, 5, 0.4),
+            lengthMm: finiteRange(w.lengthMm, 1000, 10000, 3000),
+            colorName: typeof w.colorName === 'string' && w.colorName.trim() ? w.colorName.trim() : 'Bianco',
+            packSize: Math.round(finiteRange(w.packSize, 1, 1000, 40)),
+            unitPrice: finiteRange(w.unitPrice, 0, 100000, 0),
+            fireClass: typeof w.fireClass === 'string' && w.fireClass.trim() ? w.fireClass.trim() : undefined,
+            standardRef:
+              typeof w.standardRef === 'string' && w.standardRef.trim() ? w.standardRef.trim() : undefined,
+            notes: typeof w.notes === 'string' && w.notes.trim() ? w.notes.trim() : undefined,
+          };
+        })
     : cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG).wallAngles;
 
   return {

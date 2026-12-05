@@ -159,11 +159,15 @@ export const ReportView: React.FC<ReportViewProps> = ({
                   <input
                     type="number"
                     min={0}
+                    max={500}
                     step={0.5}
                     value={companyProfile.laborPricePerM2}
-                    onChange={(e) =>
-                      onUpdateCompanyProfile({ laborPricePerM2: Math.max(0, Number(e.target.value) || 0) })
-                    }
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      onUpdateCompanyProfile({
+                        laborPricePerM2: Number.isFinite(n) ? Math.max(0, Math.min(500, n)) : 0,
+                      });
+                    }}
                     className="w-full px-2 py-1.5 font-mono tabular-nums bg-white border border-slate-200 rounded"
                   />
                 </div>
@@ -175,11 +179,12 @@ export const ReportView: React.FC<ReportViewProps> = ({
                     max={80}
                     step={1}
                     value={companyProfile.discountPercent}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
                       onUpdateCompanyProfile({
-                        discountPercent: Math.max(0, Math.min(80, Number(e.target.value) || 0)),
-                      })
-                    }
+                        discountPercent: Number.isFinite(n) ? Math.max(0, Math.min(80, n)) : 0,
+                      });
+                    }}
                     className="w-full px-2 py-1.5 font-mono tabular-nums bg-white border border-slate-200 rounded"
                   />
                 </div>
@@ -191,11 +196,12 @@ export const ReportView: React.FC<ReportViewProps> = ({
                     max={50}
                     step={1}
                     value={companyProfile.vatPercent}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
                       onUpdateCompanyProfile({
-                        vatPercent: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
-                      })
-                    }
+                        vatPercent: Number.isFinite(n) ? Math.max(0, Math.min(50, n)) : 0,
+                      });
+                    }}
                     className="w-full px-2 py-1.5 font-mono tabular-nums bg-white border border-slate-200 rounded"
                   />
                 </div>
@@ -529,7 +535,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
 
         <footer className="border-t border-slate-200 pt-3 flex items-center justify-between text-[11px] text-slate-500">
           <span>Stima tecnica di posa e fabbisogno materiali — Verificare il supporto del solaio in cantiere.</span>
-          <span className="font-mono">Struttura60 · {project.code}</span>
+          <span className="font-mono">CeilingCalc · {project.code}</span>
         </footer>
       </div>
     </div>

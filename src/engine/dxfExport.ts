@@ -1,5 +1,5 @@
 import { FIXTURE_CATALOG } from './catalog';
-import { getCurvedWallOutline } from './obstacleGeometry';
+import { getClampedObstacleFrame, getCurvedWallOutline } from './obstacleGeometry';
 import { buildRoomGeometry, evaluateWallOpeningPlacement } from './roomGeometry';
 import { Point2D, Project, RoomConfig, StructuralResult } from '../types/ceiling';
 
@@ -8,6 +8,7 @@ interface DxfEntityPush {
 }
 
 function fmt(n: number): string {
+  if (!Number.isFinite(n)) return '0';
   return (Math.round(n * 100) / 100).toString();
 }
 
@@ -303,20 +304,36 @@ export function generateRoomDxf(
       continue;
     }
 
+    const { x, y, w, d, cx, cy } = getClampedObstacleFrame(obs, Lx, Ly, geom.bounds);
+
     if ((obs.type === 'colonna' || obs.type === 'scala') && obs.shape === 'round') {
-      const r = Math.min(obs.widthMm, obs.depthMm) / 2;
-      pushCircle(dxf, 'OSTACOLI', obs.xMm + obs.widthMm / 2, obs.yMm + obs.depthMm / 2, r);
+      if (Math.abs(w - d) <= 1) {
+        pushCircle(dxf, 'OSTACOLI', cx, cy, w / 2);
+      } else {
+        const rx = w / 2;
+        const ry = d / 2;
+        const pts: Point2D[] = [];
+        const segs = 32;
+        for (let i = 0; i < segs; i++) {
+          const theta = (2 * Math.PI * i) / segs;
+          pts.push({
+            x: cx + rx * Math.cos(theta),
+            y: cy + ry * Math.sin(theta),
+          });
+        }
+        pushPolyline(dxf, 'OSTACOLI', pts, true);
+      }
     } else if (obs.type === 'muro') {
       const pts = getCurvedWallOutline(obs, Lx, Ly, 28, geom.bounds);
       pushPolyline(dxf, 'OSTACOLI', pts, true);
     } else {
-      pushRect(dxf, 'OSTACOLI', obs.xMm, obs.yMm, obs.widthMm, obs.depthMm);
+      pushRect(dxf, 'OSTACOLI', x, y, w, d);
     }
     pushText(
       dxf,
       'QUOTE_TESTI',
-      obs.xMm + 30,
-      obs.yMm + obs.depthMm / 2,
+      x + 30,
+      y + d / 2,
       85,
       obs.label || obs.type.toUpperCase()
     );

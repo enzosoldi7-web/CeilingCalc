@@ -370,8 +370,26 @@ const VALID_OPENING_TYPES = new Set<WallOpeningType>([
   'saracinesca',
 ]);
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+let storeIdSeq = 0;
+
+function nextStoreId(prefix: string): string {
+  storeIdSeq = (storeIdSeq + 1) % 100000;
+  return `${prefix}-${Date.now()}-${storeIdSeq}`;
+}
+
+function safeIdString(raw: unknown, prefix: string): string {
+  if (typeof raw !== 'string') return nextStoreId(prefix);
+  const trimmed = raw.trim();
+  if (!trimmed || UNSAFE_OBJECT_KEYS.has(trimmed) || trimmed.length > 128) {
+    return nextStoreId(prefix);
+  }
+  return trimmed;
+}
 
 function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
+  if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) {
+    return fallback;
+  }
   const num = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(min, Math.min(max, num));
@@ -399,7 +417,7 @@ function normalizeCompanyProfile(raw: unknown): CompanyProfile {
     address: typeof obj.address === 'string' ? obj.address : '',
     phone: typeof obj.phone === 'string' ? obj.phone : '',
     email: typeof obj.email === 'string' ? obj.email : '',
-    laborPricePerM2: clampFinite(obj.laborPricePerM2, 0, 10000, 0),
+    laborPricePerM2: clampFinite(obj.laborPricePerM2, 0, 500, 0),
     discountPercent: clampFinite(obj.discountPercent, 0, 80, 0),
     vatPercent: clampFinite(obj.vatPercent, 0, 50, 22),
     quoteNotes: typeof obj.quoteNotes === 'string' ? obj.quoteNotes : DEFAULT_COMPANY_PROFILE.quoteNotes,
@@ -505,8 +523,8 @@ function normalizeRoom(raw: unknown): RoomConfig {
           (o): o is RoomObstacle =>
             Boolean(o && typeof o === 'object' && VALID_OBSTACLE_TYPES.has((o as RoomObstacle).type))
         )
-        .map((o, idx) => ({
-          id: typeof o.id === 'string' && o.id ? o.id : `obs-${Date.now()}-${idx}`,
+        .map((o) => ({
+          id: safeIdString(o.id, 'obs'),
           type: o.type,
           label: typeof o.label === 'string' ? o.label : o.type,
           xMm: Math.round(clampFinite(o.xMm, -5000, 35000, 0)),
@@ -546,8 +564,8 @@ function normalizeRoom(raw: unknown): RoomConfig {
                 VALID_OUTER_SIDES.has((op as WallOpening).side)
             )
         )
-        .map((op, idx) => ({
-          id: typeof op.id === 'string' && op.id ? op.id : `op-${Date.now()}-${idx}`,
+        .map((op) => ({
+          id: safeIdString(op.id, 'op'),
           type: op.type,
           side: op.side,
           edgeIndex:
@@ -575,7 +593,7 @@ function normalizeRoom(raw: unknown): RoomConfig {
       : undefined;
 
   return {
-    id: typeof r.id === 'string' && r.id ? r.id : `room-${Date.now()}`,
+    id: safeIdString(r.id, 'room'),
     code: typeof r.code === 'string' && r.code ? r.code : 'LOC-01',
     name: typeof r.name === 'string' && r.name ? r.name : 'Locale',
     shape: r.shape === 'L' ? 'L' : r.shape === 'custom' ? 'custom' : 'rect',
@@ -623,18 +641,38 @@ function normalizeRoom(raw: unknown): RoomConfig {
   };
 }
 
+function normalizeStoredProject(raw: unknown, idx: number): Project {
+  const p = raw as Partial<Project>;
+  return {
+    id: safeIdString(p.id, 'comm'),
+    code: typeof p.code === 'string' && p.code ? p.code : `COM-${String(idx + 1).padStart(2, '0')}`,
+    name: typeof p.name === 'string' && p.name ? p.name : `Commessa ${idx + 1}`,
+    client: typeof p.client === 'string' ? p.client : '',
+    clientAddress: typeof p.clientAddress === 'string' ? p.clientAddress : '',
+    clientContact: typeof p.clientContact === 'string' ? p.clientContact : '',
+    location: typeof p.location === 'string' ? p.location : '',
+    designer: typeof p.designer === 'string' ? p.designer : '',
+    notes: typeof p.notes === 'string' ? p.notes : '',
+    updatedAt:
+      typeof p.updatedAt === 'string' && p.updatedAt ? p.updatedAt : new Date().toISOString(),
+    rooms: Array.isArray(p.rooms) ? p.rooms.map(normalizeRoom) : [],
+  };
+}
+
 function loadInitialProjects(): Project[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw !== null) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        return parsed.map((p) => ({
-          ...p,
-          clientAddress: p.clientAddress || '',
-          clientContact: p.clientContact || '',
-          rooms: Array.isArray(p.rooms) ? p.rooms.map(normalizeRoom) : [],
-        }));
+        if (parsed.length === 0) return [];
+        const valid = parsed.filter(
+          (p): p is Record<string, unknown> =>
+            Boolean(p && typeof p === 'object' && !Array.isArray(p))
+        );
+        if (valid.length > 0) {
+          return valid.map((p, idx) => normalizeStoredProject(p, idx));
+        }
       }
     }
   } catch {
@@ -888,74 +926,90 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const clearCatalogArticles = useCallback((category?: ArticleCategory) => {
-    setArticlesCatalog((prev) => {
-      if (!category) {
-        return { panels: [], profiles: [], hangers: [], anchors: [], wallAngles: [] };
-      }
-      switch (category) {
-        case 'pannello':
-          return { ...prev, panels: [] };
-        case 'profilo':
-          return { ...prev, profiles: [] };
-        case 'sospensione':
-          return { ...prev, hangers: [] };
-        case 'fissaggio':
-          return { ...prev, anchors: [] };
-        case 'perimetrale':
-        default:
-          return { ...prev, wallAngles: [] };
-      }
+    const curCat = articlesCatalogRef.current;
+    const nextCat: ArticlesCatalog = !category
+      ? { panels: [], profiles: [], hangers: [], anchors: [], wallAngles: [] }
+      : category === 'pannello'
+      ? { ...curCat, panels: [] }
+      : category === 'profilo'
+      ? { ...curCat, profiles: [] }
+      : category === 'sospensione'
+      ? { ...curCat, hangers: [] }
+      : category === 'fissaggio'
+      ? { ...curCat, anchors: [] }
+      : { ...curCat, wallAngles: [] };
+
+    articlesCatalogRef.current = nextCat;
+    setArticlesCatalog(nextCat);
+
+    const remapRooms = (snap: HistorySnapshot): HistorySnapshot => ({
+      ...snap,
+      projects: snap.projects.map((p) => ({
+        ...p,
+        rooms: p.rooms.map((r) => ({
+          ...r,
+          panelTypeId: !category || category === 'pannello' ? '' : r.panelTypeId,
+          profileSystemId: !category || category === 'profilo' ? '' : r.profileSystemId,
+          hangerTypeId: !category || category === 'sospensione' ? '' : r.hangerTypeId,
+          anchorTypeId: !category || category === 'fissaggio' ? '' : r.anchorTypeId,
+          wallAngleId: !category || category === 'perimetrale' ? '' : r.wallAngleId,
+        })),
+      })),
     });
+
     setHistory((prev) => ({
       ...prev,
-      present: {
-        ...prev.present,
-        projects: prev.present.projects.map((p) => ({
-          ...p,
-          rooms: p.rooms.map((r) => ({
+      past: prev.past.map(remapRooms),
+      present: remapRooms(prev.present),
+      future: prev.future.map(remapRooms),
+    }));
+  }, []);
+
+  const remapHistoryToCatalog = useCallback((catalog: ArticlesCatalog) => {
+    const remapSnap = (snap: HistorySnapshot): HistorySnapshot => ({
+      ...snap,
+      projects: snap.projects.map((p) => ({
+        ...p,
+        rooms: p.rooms.map((r) => {
+          const matchedWallAngle = catalog.wallAngles.find((x) => x.id === r.wallAngleId);
+          const nextWallAngle = matchedWallAngle || catalog.wallAngles[0];
+          return {
             ...r,
-            panelTypeId: !category || category === 'pannello' ? '' : r.panelTypeId,
-            profileSystemId: !category || category === 'profilo' ? '' : r.profileSystemId,
-            hangerTypeId: !category || category === 'sospensione' ? '' : r.hangerTypeId,
-            anchorTypeId: !category || category === 'fissaggio' ? '' : r.anchorTypeId,
-            wallAngleId: !category || category === 'perimetrale' ? '' : r.wallAngleId,
-          })),
-        })),
-      },
+            panelTypeId: catalog.panels.some((x) => x.id === r.panelTypeId)
+              ? r.panelTypeId
+              : catalog.panels[0]?.id || '',
+            profileSystemId: catalog.profiles.some((x) => x.id === r.profileSystemId)
+              ? r.profileSystemId
+              : catalog.profiles[0]?.id || '',
+            hangerTypeId: catalog.hangers.some((x) => x.id === r.hangerTypeId)
+              ? r.hangerTypeId
+              : catalog.hangers[0]?.id || '',
+            anchorTypeId: catalog.anchors.some((x) => x.id === r.anchorTypeId)
+              ? r.anchorTypeId
+              : catalog.anchors[0]?.id || '',
+            wallAngleId: nextWallAngle?.id || '',
+            wallAngleWidthMm: matchedWallAngle
+              ? matchedWallAngle.faceWidthMm
+              : nextWallAngle?.faceWidthMm ?? r.wallAngleWidthMm,
+          };
+        }),
+      })),
+    });
+
+    setHistory((prev) => ({
+      ...prev,
+      past: prev.past.map(remapSnap),
+      present: remapSnap(prev.present),
+      future: prev.future.map(remapSnap),
     }));
   }, []);
 
   const importAkifixCeilingCatalog = useCallback(() => {
     const fresh = cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG);
+    articlesCatalogRef.current = fresh;
     setArticlesCatalog(fresh);
-    setHistory((prev) => ({
-      ...prev,
-      present: {
-        ...prev.present,
-        projects: prev.present.projects.map((p) => ({
-          ...p,
-          rooms: p.rooms.map((r) => ({
-            ...r,
-            panelTypeId: fresh.panels.some((x) => x.id === r.panelTypeId)
-              ? r.panelTypeId
-              : fresh.panels[0]?.id || '',
-            profileSystemId: fresh.profiles.some((x) => x.id === r.profileSystemId)
-              ? r.profileSystemId
-              : fresh.profiles[0]?.id || '',
-            hangerTypeId: fresh.hangers.some((x) => x.id === r.hangerTypeId)
-              ? r.hangerTypeId
-              : fresh.hangers[0]?.id || '',
-            anchorTypeId: fresh.anchors.some((x) => x.id === r.anchorTypeId)
-              ? r.anchorTypeId
-              : fresh.anchors[0]?.id || '',
-            wallAngleId: fresh.wallAngles.some((x) => x.id === r.wallAngleId)
-              ? r.wallAngleId
-              : fresh.wallAngles[0]?.id || '',
-          })),
-        })),
-      },
-    }));
-  }, []);
+    remapHistoryToCatalog(fresh);
+  }, [remapHistoryToCatalog]);
 
   const exportArticlesCatalogJson = useCallback(() => {
     return JSON.stringify(
@@ -992,12 +1046,13 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           normalized.wallAngles.length;
         articlesCatalogRef.current = normalized;
         setArticlesCatalog(normalized);
+        remapHistoryToCatalog(normalized);
         return { ok: true, count };
       } catch {
         return { ok: false, error: 'Impossibile leggere il file JSON del catalogo articoli.' };
       }
     },
-    []
+    [remapHistoryToCatalog]
   );
 
   const activeProject = useMemo(
@@ -1128,8 +1183,8 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const createProject = (input?: Partial<NewProjectInput>) => {
     const now = new Date();
-    const id = `comm-${Date.now()}`;
-    const roomId = `room-${Date.now()}`;
+    const id = nextStoreId('comm');
+    const roomId = nextStoreId('room');
     const defaultRoom = buildDefaultRoom(roomId, 'LOC-01', 'Stanza Principale', articlesCatalog);
     commitMutation((present) => {
       const newProj: Project = {
@@ -1159,10 +1214,10 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     commitMutation((present) => {
       const src = present.projects.find((p) => p.id === projectId);
       if (!src) return null;
-      const id = `comm-${Date.now()}`;
-      const clonedRooms = src.rooms.map((r, idx) => ({
+      const id = nextStoreId('comm');
+      const clonedRooms = src.rooms.map((r) => ({
         ...r,
-        id: `room-${Date.now()}-${idx}`,
+        id: nextStoreId('room'),
         curvedWalls: r.curvedWalls ? { ...r.curvedWalls } : undefined,
         customVertices: r.customVertices ? r.customVertices.map((v) => ({ ...v })) : undefined,
         customWallBulges: r.customWallBulges ? [...r.customWallBulges] : undefined,
@@ -1221,7 +1276,7 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     commitMutation((present) => {
       const { activeProject: curProj, activeRoom: curRoom } = resolveSelection(present);
       if (!curProj) return null;
-      const newId = `room-${Date.now()}`;
+      const newId = nextStoreId('room');
       const nextNum = curProj.rooms.length + 1;
       const code = `LOC-${String(nextNum).padStart(2, '0')}`;
       const name = `Stanza ${nextNum}`;
@@ -1264,7 +1319,7 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!curProj) return null;
       const src = curProj.rooms.find((r) => r.id === roomId);
       if (!src) return null;
-      const newId = `room-${Date.now()}`;
+      const newId = nextStoreId('room');
       const copy: RoomConfig = {
         ...src,
         id: newId,
@@ -1501,9 +1556,9 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const roomsList =
           Array.isArray(p.rooms) && p.rooms.length > 0
             ? p.rooms.map((rm) => normalizeRoom(rm))
-            : [buildDefaultRoom(`room-${Date.now()}-${idx}`, 'LOC-01', 'Stanza Principale', importedCatalog || articlesCatalogRef.current)];
+            : [buildDefaultRoom(nextStoreId('room'), 'LOC-01', 'Stanza Principale', importedCatalog || articlesCatalogRef.current)];
         return {
-          id: typeof p.id === 'string' && p.id ? p.id : `proj-${Date.now()}-${idx}`,
+          id: safeIdString(p.id, 'proj'),
           code: typeof p.code === 'string' && p.code ? p.code : `COM-${String(idx + 1).padStart(2, '0')}`,
           name: typeof p.name === 'string' && p.name ? p.name : `Commessa ${idx + 1}`,
           client: typeof p.client === 'string' ? p.client : '',

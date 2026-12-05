@@ -262,7 +262,7 @@ const WorkspaceContent: React.FC = () => {
             className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
             <BrandLogo3D />
-            <span>Struttura60</span>
+            <span>CeilingCalc</span>
           </a>
         </div>
 
@@ -901,10 +901,15 @@ const WorkspaceContent: React.FC = () => {
           <span aria-hidden="true" className="text-slate-300">·</span>
           <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 whitespace-nowrap">
             <BrandLogo3D size="sm" continuous />
-            <span>Struttura60</span>
+            <span>CeilingCalc</span>
           </span>
-          <span className="text-slate-600 whitespace-nowrap">
-            by Vincenzo Soldi · tel. <span className="font-mono tabular-nums">000 0000000</span>
+          <span className="text-slate-600 whitespace-nowrap inline-flex items-center gap-1">
+            <span>by</span>
+            <span className="spin-color-5s font-semibold">Vincenzo Soldi</span>
+            <span>· tel.</span>
+            <span className="spin-color-5s spin-color-5s-alt font-mono font-semibold tabular-nums">
+              000 0000000
+            </span>
           </span>
         </div>
         <div className="truncate">

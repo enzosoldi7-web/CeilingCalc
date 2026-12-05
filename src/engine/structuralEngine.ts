@@ -1429,6 +1429,22 @@ export function calculateRoomStructural(
 
   const maxZonePlenumMm = dropZones.reduce((m, z) => Math.max(m, z.plenumMm), effectivePlenumMm);
 
+  const missingPanel = panelPreset.id === 'missing-panel';
+  const missingProfile = profile.id === 'missing-profile';
+  const missingHanger = hangerPreset.id === 'missing-hanger';
+  const missingAnchor = anchorPreset.id === 'missing-anchor';
+
+  const loadProfileRatio = designLoadKgM2 / profileMaxLoadKgM2;
+  const loadCrossRatio = crossTeeLoadKg / profile.maxCrossLoadKg;
+  const deflectionRatio = estimatedDeflectionMm / deflectionLimitMm;
+  const hangerLoadRatio = maxHangerLoadKg / hangerCapacityKg;
+
+  const profileOrPanelMissing = missingProfile || missingPanel;
+  const hangerSystemMissing = missingHanger || missingAnchor || missingPanel || missingProfile;
+
+  const missingWarningPrefix = (items: string[]) =>
+    `Articolo mancante nel catalogo (${items.join(', ')}): `;
+
   const checks: VerificationCheck[] = [
     {
       id: 'load-profile',
@@ -1439,9 +1455,15 @@ export function calculateRoomStructural(
       capacityLabel: 'Portata max profilo',
       capacityValue: profileMaxLoadKgM2,
       unit: 'kg/m²',
-      utilizationRatio: designLoadKgM2 / profileMaxLoadKgM2,
-      status: computeStatus(designLoadKgM2 / profileMaxLoadKgM2),
-      note: `Carico reale ${totalLoadKgM2.toFixed(1)} kg/m² × coeff. sicurezza ${safety.toFixed(1)} · Barre da ${profile.mainLengthMm} mm · Passo pendini ${hangerStep} mm`,
+      utilizationRatio: loadProfileRatio,
+      status: profileOrPanelMissing ? 'fail' : computeStatus(loadProfileRatio),
+      note: `${
+        profileOrPanelMissing
+          ? missingWarningPrefix(
+              [missingPanel ? 'pannello' : '', missingProfile ? 'profilo' : ''].filter(Boolean)
+            )
+          : ''
+      }Carico reale ${totalLoadKgM2.toFixed(1)} kg/m² × coeff. sicurezza ${safety.toFixed(1)} · Barre da ${profile.mainLengthMm} mm · Passo pendini ${hangerStep} mm`,
     },
     {
       id: 'load-cross',
@@ -1452,16 +1474,19 @@ export function calculateRoomStructural(
       capacityLabel: 'Portata max',
       capacityValue: profile.maxCrossLoadKg,
       unit: 'kg',
-      utilizationRatio: crossTeeLoadKg / profile.maxCrossLoadKg,
-      status: computeStatus(crossTeeLoadKg / profile.maxCrossLoadKg),
-      note:
-        maxSingleFixtureKg >= 6
-          ? `Corpo su orditura da ${maxSingleFixtureKg.toFixed(1)} kg: attiva la sospensione indipendente per scaricare il traversino`
-          : independentFixtureCount > 0
-          ? `${independentFixtureCount} ${independentFixtureCount === 1 ? 'corpo sospeso' : 'corpi sospesi'} direttamente a solaio (${independentLoadKg.toFixed(1)} kg scaricati dall'orditura)`
-          : maxSingleFixtureKg > 0
-          ? `Considera il corpo più pesante su orditura (${maxSingleFixtureKg.toFixed(1)} kg)`
-          : 'Carico ripartito standard su modulo 60×120 cm',
+      utilizationRatio: loadCrossRatio,
+      status: profileOrPanelMissing ? 'fail' : computeStatus(loadCrossRatio),
+      note: profileOrPanelMissing
+        ? `${missingWarningPrefix(
+            [missingPanel ? 'pannello' : '', missingProfile ? 'profilo' : ''].filter(Boolean)
+          )}selezionare un pannello e un profilo validi dal catalogo`
+        : maxSingleFixtureKg >= 6
+        ? `Corpo su orditura da ${maxSingleFixtureKg.toFixed(1)} kg: attiva la sospensione indipendente per scaricare il traversino`
+        : independentFixtureCount > 0
+        ? `${independentFixtureCount} ${independentFixtureCount === 1 ? 'corpo sospeso' : 'corpi sospesi'} direttamente a solaio (${independentLoadKg.toFixed(1)} kg scaricati dall'orditura)`
+        : maxSingleFixtureKg > 0
+        ? `Considera il corpo più pesante su orditura (${maxSingleFixtureKg.toFixed(1)} kg)`
+        : 'Carico ripartito standard su modulo 60×120 cm',
     },
     {
       id: 'deflection',
@@ -1472,9 +1497,15 @@ export function calculateRoomStructural(
       capacityLabel: 'Limite planarità',
       capacityValue: deflectionLimitMm,
       unit: 'mm',
-      utilizationRatio: estimatedDeflectionMm / deflectionLimitMm,
-      status: computeStatus(estimatedDeflectionMm / deflectionLimitMm),
-      note: `Luce tra pendini ${hangerStep} mm · Plenum max ${maxZonePlenumMm} mm`,
+      utilizationRatio: deflectionRatio,
+      status: profileOrPanelMissing ? 'fail' : computeStatus(deflectionRatio),
+      note: `${
+        profileOrPanelMissing
+          ? missingWarningPrefix(
+              [missingPanel ? 'pannello' : '', missingProfile ? 'profilo' : ''].filter(Boolean)
+            )
+          : ''
+      }Luce tra pendini ${hangerStep} mm · Plenum max ${maxZonePlenumMm} mm`,
     },
     {
       id: 'hanger-load',
@@ -1485,9 +1516,20 @@ export function calculateRoomStructural(
       capacityLabel: 'Tenuta min',
       capacityValue: hangerCapacityKg,
       unit: 'kg',
-      utilizationRatio: maxHangerLoadKg / hangerCapacityKg,
-      status: computeStatus(maxHangerLoadKg / hangerCapacityKg),
-      note: `${hangerPreset.name} (taglio base L ≈ ${hangerCutLengthMm} mm) + ${anchorPreset.name}`,
+      utilizationRatio: hangerLoadRatio,
+      status: hangerSystemMissing ? 'fail' : computeStatus(hangerLoadRatio),
+      note: `${
+        hangerSystemMissing
+          ? missingWarningPrefix(
+              [
+                missingPanel ? 'pannello' : '',
+                missingProfile ? 'profilo' : '',
+                missingHanger ? 'sospensione' : '',
+                missingAnchor ? 'fissaggio' : '',
+              ].filter(Boolean)
+            )
+          : ''
+      }${hangerPreset.name} (taglio base L ≈ ${hangerCutLengthMm} mm) + ${anchorPreset.name}`,
     },
   ];
 
@@ -1507,17 +1549,13 @@ export function calculateRoomStructural(
   const netPanelM2 = netPanelTiles * 0.36;
   const grossPanelM2 = netPanelM2 * wasteMult;
   const panelPacks = Math.ceil(grossPanelTiles / Math.max(1, panelPreset.packTiles));
-  const panelUnitPrice =
-    room.priceOverrides[panelPreset.sku] ??
-    room.priceOverrides['PANN-60'] ??
-    panelPreset.unitPriceM2;
+  const panelUnitPrice = room.priceOverrides[panelPreset.sku] ?? panelPreset.unitPriceM2;
 
   const mainBarLengthM = Math.max(1, profile.mainLengthMm / 1000);
   const mainRunnerNetM = mainRunners.reduce((acc, s) => acc + s.lengthMm / 1000, 0);
   const mainRunnerGrossBars = Math.ceil((mainRunnerNetM * wasteMult) / mainBarLengthM);
   const mainRunnerPrice =
     room.priceOverrides[profile.mainSku] ??
-    room.priceOverrides['PORT-3700'] ??
     profile.mainUnitPrice ??
     DEFAULT_BASE_PRICES[profile.mainSku] ??
     7.6;
@@ -1526,7 +1564,6 @@ export function calculateRoomStructural(
   const cross1200GrossPcs = Math.ceil(cross1200NetPcs * wasteMult);
   const cross1200Price =
     room.priceOverrides[profile.cross1200Sku] ??
-    room.priceOverrides['TRAV-1200'] ??
     profile.cross1200UnitPrice ??
     DEFAULT_BASE_PRICES[profile.cross1200Sku] ??
     2.55;
@@ -1535,7 +1572,6 @@ export function calculateRoomStructural(
   const cross600GrossPcs = Math.ceil(cross600NetPcs * wasteMult);
   const cross600Price =
     room.priceOverrides[profile.cross600Sku] ??
-    room.priceOverrides['TRAV-600'] ??
     profile.cross600UnitPrice ??
     DEFAULT_BASE_PRICES[profile.cross600Sku] ??
     1.4;
@@ -1546,22 +1582,14 @@ export function calculateRoomStructural(
   const wallAngleGrossBars = Math.ceil((wallAngleNetM * wasteMult) / wallAngleBarLengthM);
   const wallAnglePrice =
     room.priceOverrides[wallAnglePreset.sku] ??
-    room.priceOverrides['AS3000W'] ??
-    room.priceOverrides['AK-ANG-3000'] ??
     wallAnglePreset.unitPrice ??
     DEFAULT_BASE_PRICES[wallAnglePreset.sku] ??
     4.85;
 
   const hangerNetPcs = hangers.length;
   const hangerGrossPcs = Math.ceil(hangerNetPcs * wasteMult);
-  const hangerPrice =
-    room.priceOverrides[hangerPreset.sku] ??
-    room.priceOverrides['PENDINO'] ??
-    hangerPreset.unitPrice;
-  const anchorPrice =
-    room.priceOverrides[anchorPreset.sku] ??
-    room.priceOverrides['TASSELLO'] ??
-    anchorPreset.unitPrice;
+  const hangerPrice = room.priceOverrides[hangerPreset.sku] ?? hangerPreset.unitPrice;
+  const anchorPrice = room.priceOverrides[anchorPreset.sku] ?? anchorPreset.unitPrice;
 
   const braceNetPcs = stabilityBraces.length;
   const bracePrice =

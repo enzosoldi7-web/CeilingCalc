@@ -60,11 +60,17 @@ export const VerticalSectionSvg: React.FC<VerticalSectionSvgProps> = ({
     axis === 'x' ? a.xMm - b.xMm : a.yMm - b.yMm
   );
 
-  // Filter hangers near the cut plane (closest runner line)
-  const hangerCandidates = result.hangers.filter((h) => {
-    const d = Math.abs((axis === 'x' ? h.y : h.x) - sliceCenter);
-    return d <= 900;
-  });
+  // Filter hangers on the closest primary runner line matching the cut plane
+  const runnerTol = (room.mainRunnerSpacingMm || 1200) * 0.55;
+  const hangerWithDist = result.hangers.map((h) => ({
+    h,
+    d: Math.abs((axis === 'x' ? h.y : h.x) - sliceCenter),
+  }));
+  const minHangerDist =
+    hangerWithDist.length > 0 ? Math.min(...hangerWithDist.map((item) => item.d)) : Infinity;
+  const hangerCandidates = hangerWithDist
+    .filter((item) => item.d <= runnerTol && item.d <= minHangerDist + 80)
+    .map((item) => item.h);
   const uniqueHangerPos = new Map<number, { pos: number; ceilH: number; cutMm: number }>();
   for (const h of hangerCandidates) {
     const pos = Math.round(((axis === 'x' ? h.x : h.y) - startCoord) / 50) * 50;
@@ -375,13 +381,20 @@ export const VerticalSectionSvg: React.FC<VerticalSectionSvgProps> = ({
 
           {/* Ceiling Cells, T-Profiles, Fixtures, and Independent Suspensions */}
           {sectionCells.map((cell) => {
-            const cPos = (axis === 'x' ? cell.xMm : cell.yMm) - startCoord;
-            const cSpan = cell.clipRects.reduce((acc, r) => {
-              const seg = axis === 'x' ? r.w : r.h;
-              return Math.max(acc, seg);
-            }, 0);
-            const x0 = Math.max(0, cPos);
-            const w0 = Math.min(span - x0, cSpan || 600);
+            let segMin = Infinity;
+            let segMax = -Infinity;
+            for (const r of cell.clipRects) {
+              const rStart = (axis === 'x' ? r.x : r.y) - startCoord;
+              const rEnd = rStart + (axis === 'x' ? r.w : r.h);
+              if (rStart < segMin) segMin = rStart;
+              if (rEnd > segMax) segMax = rEnd;
+            }
+            const fallbackStart = (axis === 'x' ? cell.xMm : cell.yMm) - startCoord;
+            const x0 = Number.isFinite(segMin) ? Math.max(0, segMin) : Math.max(0, fallbackStart);
+            const x1 = Number.isFinite(segMax)
+              ? Math.min(span, segMax)
+              : Math.min(span, x0 + 600);
+            const w0 = x1 - x0;
             if (w0 < 20) return null;
 
             const cy = -cell.ceilingHeightMm;

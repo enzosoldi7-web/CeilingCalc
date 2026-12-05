@@ -49,6 +49,12 @@ const OBSTACLE_TYPE_LABELS: Record<ObstacleType, string> = {
   abbasso: 'Abbasso / Veletta',
 };
 
+let configIdSeq = 0;
+function nextConfigId(prefix: string): string {
+  configIdSeq += 1;
+  return `${prefix}-${Date.now()}-${configIdSeq}`;
+}
+
 interface MmInputProps {
   value: number;
   min: number;
@@ -177,10 +183,14 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
     type: ObstacleType,
     presetShape: ObstacleShape = 'rect'
   ) => {
-    const id = `obs-${Date.now()}`;
+    const id = nextConfigId('obs');
     const count = (room.obstacles || []).filter((o) => o.type === type).length + 1;
-    const Lx = Math.max(1200, room.lengthMm);
-    const Ly = Math.max(1200, room.widthMm);
+    const bMinX = Math.round(Math.min(0, geomInfo.bounds.minX));
+    const bMaxX = Math.round(Math.max(room.lengthMm, geomInfo.bounds.maxX));
+    const bMinY = Math.round(Math.min(0, geomInfo.bounds.minY));
+    const bMaxY = Math.round(Math.max(room.widthMm, geomInfo.bounds.maxY));
+    const Lx = Math.max(1200, bMaxX - bMinX);
+    const Ly = Math.max(1200, bMaxY - bMinY);
     const ceilH = result.effectiveCeilingHeightMm;
 
     let newObs: RoomObstacle;
@@ -282,8 +292,8 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
           id,
           type: 'abbasso',
           label: `Ribasso ${count}`,
-          xMm: Math.round((Lx - defW) / 2 / 50) * 50,
-          yMm: Ly > defD + 400 ? 200 : 0,
+          xMm: Math.round((bMinX + (Lx - defW) / 2) / 50) * 50,
+          yMm: bMinY + (Ly > defD + 400 ? 200 : 0),
           widthMm: defW,
           depthMm: defD,
           elevationMm: Math.max(1850, ceilH - 300),
@@ -292,6 +302,12 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
         break;
       }
     }
+
+    newObs = {
+      ...newObs,
+      xMm: Math.max(bMinX, Math.min(Math.max(bMinX, bMaxX - newObs.widthMm), newObs.xMm)),
+      yMm: Math.max(bMinY, Math.min(Math.max(bMinY, bMaxY - newObs.depthMm), newObs.yMm)),
+    };
 
     onChange({ obstacles: [...(room.obstacles || []), newObs] });
     setExpanded(id);
@@ -322,7 +338,7 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
   };
 
   const handleAddOpening = (type: WallOpeningType) => {
-    const id = `op-${Date.now()}`;
+    const id = nextConfigId('op');
     const existing = room.openings || [];
     const count = existing.filter((o) => o.type === type).length + 1;
     const defaultSide: OuterWallSide =
@@ -827,7 +843,11 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                 const isOpen = expandedObsId === obs.id;
                 const isRound =
                   (obs.type === 'colonna' || obs.type === 'scala') && obs.shape === 'round';
-                const maxSideRound = Math.min(room.lengthMm, room.widthMm);
+                const bMinXObs = Math.round(Math.min(0, geomInfo.bounds.minX));
+                const bMaxXObs = Math.round(Math.max(room.lengthMm, geomInfo.bounds.maxX));
+                const bMinYObs = Math.round(Math.min(0, geomInfo.bounds.minY));
+                const bMaxYObs = Math.round(Math.max(room.widthMm, geomInfo.bounds.maxY));
+                const maxSideRound = Math.max(100, Math.min(bMaxXObs - bMinXObs, bMaxYObs - bMinYObs));
                 return (
                   <div key={obs.id} className="bg-white">
                     <div
@@ -1015,14 +1035,20 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
                                 type="button"
                                 onClick={() => {
                                   if (obs.type === 'muro') {
-                                    const nextW = sh === 'round' ? Math.min(room.lengthMm, Math.max(obs.widthMm, 1600)) : obs.widthMm;
-                                    const nextD = sh === 'round' ? Math.min(room.widthMm, Math.max(obs.depthMm, 700)) : obs.depthMm;
+                                    const bMinX = Math.round(Math.min(0, geomInfo.bounds.minX));
+                                    const bMaxX = Math.round(Math.max(room.lengthMm, geomInfo.bounds.maxX));
+                                    const bMinY = Math.round(Math.min(0, geomInfo.bounds.minY));
+                                    const bMaxY = Math.round(Math.max(room.widthMm, geomInfo.bounds.maxY));
+                                    const spanX = Math.max(100, bMaxX - bMinX);
+                                    const spanY = Math.max(100, bMaxY - bMinY);
+                                    const nextW = sh === 'round' ? Math.min(spanX, Math.max(obs.widthMm, 1600)) : obs.widthMm;
+                                    const nextD = sh === 'round' ? Math.min(spanY, Math.max(obs.depthMm, 700)) : obs.depthMm;
                                     handleUpdateObstacle(obs.id, {
                                       shape: sh,
                                       widthMm: nextW,
                                       depthMm: nextD,
-                                      xMm: Math.min(obs.xMm, Math.max(0, room.lengthMm - nextW)),
-                                      yMm: Math.min(obs.yMm, Math.max(0, room.widthMm - nextD)),
+                                      xMm: Math.max(bMinX, Math.min(obs.xMm, Math.max(bMinX, bMaxX - nextW))),
+                                      yMm: Math.max(bMinY, Math.min(obs.yMm, Math.max(bMinY, bMaxY - nextD))),
                                       wallThicknessMm: obs.wallThicknessMm ?? 150,
                                     });
                                   } else {

@@ -42,12 +42,35 @@ const CATEGORY_LABELS: Record<ArticleCategory, string> = {
   perimetrale: 'Cornici Perimetrali',
 };
 
+let articleIdSeq = 0;
+
 function slugifyId(prefix: string, raw: string): string {
   const clean = raw
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  return `${prefix}-${clean || Date.now()}`;
+  articleIdSeq = (articleIdSeq + 1) % 100000;
+  return `${prefix}-${clean || 'art'}-${Date.now()}-${articleIdSeq}`;
+}
+
+function makeUniqueArticleId(prefix: string, raw: string, existingIds: Set<string>): string {
+  let candidate = slugifyId(prefix, raw);
+  while (existingIds.has(candidate)) {
+    articleIdSeq = (articleIdSeq + 1) % 100000;
+    candidate = `${prefix}-${Date.now()}-${articleIdSeq}`;
+  }
+  return candidate;
+}
+
+function finiteBounded(val: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+}
+
+function parseInputNum(raw: string, fallback: number): number {
+  if (raw.trim() === '') return 0;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
@@ -325,9 +348,18 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
       return;
     }
 
+    const existingIds = new Set<string>([
+      ...catalog.panels.map((x) => x.id),
+      ...catalog.profiles.map((x) => x.id),
+      ...catalog.hangers.map((x) => x.id),
+      ...catalog.anchors.map((x) => x.id),
+      ...catalog.wallAngles.map((x) => x.id),
+    ]);
+    articleIdSeq = (articleIdSeq + 1) % 100000;
+
     if (formCat === 'pannello') {
-      const sku = draftSku.trim() || `AK-PAN-${Date.now().toString().slice(-4)}`;
-      const id = editingIsNew ? slugifyId('pan', sku + '-' + Date.now().toString().slice(-3)) : draftId;
+      const sku = draftSku.trim() || `AK-PAN-${Date.now()}-${articleIdSeq}`;
+      const id = editingIsNew ? makeUniqueArticleId('pan', sku, existingIds) : draftId;
       const parsedAlpha = pAlpha.trim() === '' ? undefined : Number(pAlpha);
       const parsedCac = pCac.trim() === '' ? undefined : Number(pCac);
       const item: PanelPreset = {
@@ -337,10 +369,10 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
         catalogLine: draftLine.trim() || 'Akifix Ceiling',
         material: pMaterial.trim() || 'Fibra minerale',
         edgeType: pEdge.trim() || 'Lay-on',
-        thicknessMm: Math.max(0.4, Number(pThick) || 13),
-        weightKgM2: Math.max(0.5, Number(pWeight) || 3.2),
-        packTiles: Math.max(1, Math.round(Number(pPack) || 16)),
-        unitPriceM2: Math.max(0, Number(pPrice) || 0),
+        thicknessMm: finiteBounded(pThick, 0.4, 200, 13),
+        weightKgM2: finiteBounded(pWeight, 0.5, 100, 3.2),
+        packTiles: Math.round(finiteBounded(pPack, 1, 1000, 16)),
+        unitPriceM2: finiteBounded(pPrice, 0, 100000, 0),
         fireClass: draftFire.trim() || undefined,
         humidityResistance: pUhr.trim() || undefined,
         acousticAlphaW:
@@ -349,95 +381,92 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
             : undefined,
         cacDb:
           parsedCac !== undefined && Number.isFinite(parsedCac)
-            ? Math.max(0, Math.round(parsedCac))
+            ? Math.max(0, Math.min(120, Math.round(parsedCac)))
             : undefined,
         standardRef: draftStandard.trim() || undefined,
         notes: draftNotes.trim() || undefined,
       };
       onUpsertArticle('pannello', item);
     } else if (formCat === 'profilo') {
-      const mainSku = prMainSku.trim() || draftSku.trim() || `SL-${Date.now().toString().slice(-4)}`;
-      const id = editingIsNew
-        ? (prSeries.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '') || slugifyId('prof', mainSku)) +
-          '-' +
-          Date.now().toString().slice(-3)
-        : draftId;
+      const mainSku = prMainSku.trim() || draftSku.trim() || `SL-${Date.now()}-${articleIdSeq}`;
+      const seriesSlug = prSeries.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '') || 'PROF';
+      const id = editingIsNew ? makeUniqueArticleId(seriesSlug.toLowerCase(), mainSku, existingIds) : draftId;
       const item: ProfilePreset = {
         id,
         name: trimmedName,
         catalogLine: draftLine.trim() || 'Akifix Star Line™',
         seriesLabel: prSeries.trim() || mainSku,
-        faceWidthMm: Math.max(10, Number(prFace) || 24),
-        mainHeightMm: Math.max(20, Number(prHeight) || 38),
-        mainLengthMm: Math.max(1200, Number(prLength) || 3600),
+        faceWidthMm: finiteBounded(prFace, 10, 100, 24),
+        mainHeightMm: finiteBounded(prHeight, 20, 150, 38),
+        mainLengthMm: finiteBounded(prLength, 1200, 10000, 3600),
         mainSku,
         cross1200Sku: pr1200Sku.trim() || `${mainSku}-1200`,
         cross600Sku: pr600Sku.trim() || `${mainSku}-0600`,
-        mainPackSize: Math.max(1, Math.round(Number(prMainPack) || 25)),
-        cross1200PackSize: Math.max(1, Math.round(Number(pr1200Pack) || 50)),
-        cross600PackSize: Math.max(1, Math.round(Number(pr600Pack) || 75)),
-        mainUnitPrice: Math.max(0, Number(prMainPrice) || 0),
-        cross1200UnitPrice: Math.max(0, Number(pr1200Price) || 0),
-        cross600UnitPrice: Math.max(0, Number(pr600Price) || 0),
-        ixMainMm4: Math.max(1000, Number(prIxMain) || 18600),
-        ixCross1200Mm4: Math.max(1000, Number(prIxCross) || 13400),
-        selfWeightKgM2: Math.max(0.2, Number(prSelfWeight) || 1.0),
-        maxLoadKgM2At1200: Math.max(2, Number(prMaxLoad) || 15.0),
-        maxCrossLoadKg: Math.max(2, Number(prMaxCross) || 16.0),
+        mainPackSize: Math.round(finiteBounded(prMainPack, 1, 1000, 25)),
+        cross1200PackSize: Math.round(finiteBounded(pr1200Pack, 1, 1000, 50)),
+        cross600PackSize: Math.round(finiteBounded(pr600Pack, 1, 1000, 75)),
+        mainUnitPrice: finiteBounded(prMainPrice, 0, 100000, 0),
+        cross1200UnitPrice: finiteBounded(pr1200Price, 0, 100000, 0),
+        cross600UnitPrice: finiteBounded(pr600Price, 0, 100000, 0),
+        ixMainMm4: finiteBounded(prIxMain, 1000, 1000000, 18600),
+        ixCross1200Mm4: finiteBounded(prIxCross, 1000, 1000000, 13400),
+        selfWeightKgM2: finiteBounded(prSelfWeight, 0.2, 20, 1.0),
+        maxLoadKgM2At1200: finiteBounded(prMaxLoad, 2, 200, 15.0),
+        maxCrossLoadKg: finiteBounded(prMaxCross, 2, 200, 16.0),
         fireClass: draftFire.trim() || 'A1',
         loadClass: prLoadClass.trim() || 'Classe 1 EN 13964',
         notes: draftNotes.trim() || undefined,
       };
       onUpsertArticle('profilo', item);
     } else if (formCat === 'sospensione') {
-      const sku = draftSku.trim() || `NAMCSU-${Date.now().toString().slice(-4)}`;
-      const id = editingIsNew ? slugifyId('sosp', sku + '-' + Date.now().toString().slice(-3)) : draftId;
+      const sku = draftSku.trim() || `NAMCSU-${Date.now()}-${articleIdSeq}`;
+      const id = editingIsNew ? makeUniqueArticleId('sosp', sku, existingIds) : draftId;
       const item: HangerPreset = {
         id,
         sku,
         name: trimmedName,
         catalogLine: draftLine.trim() || 'Akifix Ceiling NAMCSU',
-        capacityKg: Math.max(5, Number(haCap) || 40),
-        wireDiameterMm: Math.max(0, Number(hWire) || 0),
+        capacityKg: finiteBounded(haCap, 5, 1000, 40),
+        wireDiameterMm: finiteBounded(hWire, 0, 50, 0),
         adjustmentRangeMm: hRange.trim() || undefined,
-        packSize: Math.max(1, Math.round(Number(haPack) || 100)),
-        unitPrice: Math.max(0, Number(haPrice) || 0),
+        packSize: Math.round(finiteBounded(haPack, 1, 5000, 100)),
+        unitPrice: finiteBounded(haPrice, 0, 100000, 0),
         standardRef: draftStandard.trim() || 'CE EN 13964',
         notes: draftNotes.trim() || undefined,
       };
       onUpsertArticle('sospensione', item);
     } else if (formCat === 'fissaggio') {
-      const sku = draftSku.trim() || `NF-${Date.now().toString().slice(-4)}`;
-      const id = editingIsNew ? slugifyId('anc', sku + '-' + Date.now().toString().slice(-3)) : draftId;
+      const sku = draftSku.trim() || `NF-${Date.now()}-${articleIdSeq}`;
+      const id = editingIsNew ? makeUniqueArticleId('anc', sku, existingIds) : draftId;
       const item: AnchorPreset = {
         id,
         sku,
         name: trimmedName,
         catalogLine: draftLine.trim() || 'Akifix Fissaggi NF',
-        capacityKg: Math.max(5, Number(haCap) || 45),
+        capacityKg: finiteBounded(haCap, 5, 1000, 45),
         substrate: aSubstrate.trim() || undefined,
         dimensionsLabel: aDim.trim() || undefined,
-        packSize: Math.max(1, Math.round(Number(haPack) || 100)),
-        unitPrice: Math.max(0, Number(haPrice) || 0),
+        packSize: Math.round(finiteBounded(haPack, 1, 5000, 100)),
+        unitPrice: finiteBounded(haPrice, 0, 100000, 0),
         standardRef: draftStandard.trim() || 'CE EN 13964',
         notes: draftNotes.trim() || undefined,
       };
       onUpsertArticle('fissaggio', item);
     } else {
-      const sku = draftSku.trim() || `AS-${Date.now().toString().slice(-4)}`;
-      const id = editingIsNew ? slugifyId('ang', sku + '-' + Date.now().toString().slice(-3)) : draftId;
+      const sku = draftSku.trim() || `AS-${Date.now()}-${articleIdSeq}`;
+      const id = editingIsNew ? makeUniqueArticleId('ang', sku, existingIds) : draftId;
       const item: WallAnglePreset = {
         id,
         sku,
         name: trimmedName,
         catalogLine: draftLine.trim() || 'Akifix Star Line™',
-        faceWidthMm: Math.max(12, Number(waFace) || 24),
-        heightMm: Math.max(12, Number(waHeight) || 24),
-        thicknessMm: Math.max(0.2, Number(waThick) || 0.4),
-        lengthMm: Math.max(1000, Number(waLength) || 3000),
+        faceWidthMm: finiteBounded(waFace, 12, 100, 24),
+        heightMm: finiteBounded(waHeight, 12, 100, 24),
+        thicknessMm: finiteBounded(waThick, 0.2, 5, 0.4),
+        lengthMm: finiteBounded(waLength, 1000, 10000, 3000),
         colorName: waColor.trim() || 'Bianco',
-        packSize: Math.max(1, Math.round(Number(waPack) || 40)),
-        unitPrice: Math.max(0, Number(waPrice) || 0),
+        packSize: Math.round(finiteBounded(waPack, 1, 1000, 40)),
+        unitPrice: finiteBounded(waPrice, 0, 100000, 0),
         fireClass: draftFire.trim() || 'A1',
         standardRef: draftStandard.trim() || 'EN 13964',
         notes: draftNotes.trim() || undefined,
@@ -822,7 +851,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="0.1"
                   value={pThick}
-                  onChange={(e) => setPThick(Number(e.target.value))}
+                  onChange={(e) => setPThick(parseInputNum(e.target.value, pThick))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -833,7 +862,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   step="0.1"
                   min="0.5"
                   value={pWeight}
-                  onChange={(e) => setPWeight(Number(e.target.value))}
+                  onChange={(e) => setPWeight(parseInputNum(e.target.value, pWeight))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -843,7 +872,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   min="1"
                   value={pPack}
-                  onChange={(e) => setPPack(Number(e.target.value))}
+                  onChange={(e) => setPPack(parseInputNum(e.target.value, pPack))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -854,7 +883,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   step="0.01"
                   min="0"
                   value={pPrice}
-                  onChange={(e) => setPPrice(Number(e.target.value))}
+                  onChange={(e) => setPPrice(parseInputNum(e.target.value, pPrice))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -920,7 +949,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   min="10"
                   value={prFace}
-                  onChange={(e) => setPrFace(Number(e.target.value))}
+                  onChange={(e) => setPrFace(parseInputNum(e.target.value, prFace))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -930,7 +959,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   min="20"
                   value={prHeight}
-                  onChange={(e) => setPrHeight(Number(e.target.value))}
+                  onChange={(e) => setPrHeight(parseInputNum(e.target.value, prHeight))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -941,7 +970,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   step="100"
                   min="1200"
                   value={prLength}
-                  onChange={(e) => setPrLength(Number(e.target.value))}
+                  onChange={(e) => setPrLength(parseInputNum(e.target.value, prLength))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -961,7 +990,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   min="1"
                   value={prMainPack}
-                  onChange={(e) => setPrMainPack(Number(e.target.value))}
+                  onChange={(e) => setPrMainPack(parseInputNum(e.target.value, prMainPack))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -971,7 +1000,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="0.01"
                   value={prMainPrice}
-                  onChange={(e) => setPrMainPrice(Number(e.target.value))}
+                  onChange={(e) => setPrMainPrice(parseInputNum(e.target.value, prMainPrice))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -981,7 +1010,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="0.05"
                   value={prSelfWeight}
-                  onChange={(e) => setPrSelfWeight(Number(e.target.value))}
+                  onChange={(e) => setPrSelfWeight(parseInputNum(e.target.value, prSelfWeight))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1001,7 +1030,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   min="1"
                   value={pr1200Pack}
-                  onChange={(e) => setPr1200Pack(Number(e.target.value))}
+                  onChange={(e) => setPr1200Pack(parseInputNum(e.target.value, pr1200Pack))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1011,7 +1040,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="0.01"
                   value={pr1200Price}
-                  onChange={(e) => setPr1200Price(Number(e.target.value))}
+                  onChange={(e) => setPr1200Price(parseInputNum(e.target.value, pr1200Price))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1021,7 +1050,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="0.5"
                   value={prMaxLoad}
-                  onChange={(e) => setPrMaxLoad(Number(e.target.value))}
+                  onChange={(e) => setPrMaxLoad(parseInputNum(e.target.value, prMaxLoad))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1041,7 +1070,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   min="1"
                   value={pr600Pack}
-                  onChange={(e) => setPr600Pack(Number(e.target.value))}
+                  onChange={(e) => setPr600Pack(parseInputNum(e.target.value, pr600Pack))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1051,7 +1080,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="0.01"
                   value={pr600Price}
-                  onChange={(e) => setPr600Price(Number(e.target.value))}
+                  onChange={(e) => setPr600Price(parseInputNum(e.target.value, pr600Price))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1061,7 +1090,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="0.5"
                   value={prMaxCross}
-                  onChange={(e) => setPrMaxCross(Number(e.target.value))}
+                  onChange={(e) => setPrMaxCross(parseInputNum(e.target.value, prMaxCross))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1072,7 +1101,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="100"
                   value={prIxMain}
-                  onChange={(e) => setPrIxMain(Number(e.target.value))}
+                  onChange={(e) => setPrIxMain(parseInputNum(e.target.value, prIxMain))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1082,7 +1111,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="100"
                   value={prIxCross}
-                  onChange={(e) => setPrIxCross(Number(e.target.value))}
+                  onChange={(e) => setPrIxCross(parseInputNum(e.target.value, prIxCross))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1116,7 +1145,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   step="1"
                   min="5"
                   value={haCap}
-                  onChange={(e) => setHaCap(Number(e.target.value))}
+                  onChange={(e) => setHaCap(parseInputNum(e.target.value, haCap))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1126,7 +1155,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   min="1"
                   value={haPack}
-                  onChange={(e) => setHaPack(Number(e.target.value))}
+                  onChange={(e) => setHaPack(parseInputNum(e.target.value, haPack))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1137,7 +1166,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   step="0.01"
                   min="0"
                   value={haPrice}
-                  onChange={(e) => setHaPrice(Number(e.target.value))}
+                  onChange={(e) => setHaPrice(parseInputNum(e.target.value, haPrice))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1150,7 +1179,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                       step="0.5"
                       min="0"
                       value={hWire}
-                      onChange={(e) => setHWire(Number(e.target.value))}
+                      onChange={(e) => setHWire(parseInputNum(e.target.value, hWire))}
                       className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                     />
                   </div>
@@ -1196,7 +1225,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                 <input
                   type="number"
                   value={waFace}
-                  onChange={(e) => setWaFace(Number(e.target.value))}
+                  onChange={(e) => setWaFace(parseInputNum(e.target.value, waFace))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1205,7 +1234,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                 <input
                   type="number"
                   value={waHeight}
-                  onChange={(e) => setWaHeight(Number(e.target.value))}
+                  onChange={(e) => setWaHeight(parseInputNum(e.target.value, waHeight))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1215,7 +1244,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   step="100"
                   value={waLength}
-                  onChange={(e) => setWaLength(Number(e.target.value))}
+                  onChange={(e) => setWaLength(parseInputNum(e.target.value, waLength))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1234,7 +1263,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   type="number"
                   min="1"
                   value={waPack}
-                  onChange={(e) => setWaPack(Number(e.target.value))}
+                  onChange={(e) => setWaPack(parseInputNum(e.target.value, waPack))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>
@@ -1245,7 +1274,7 @@ export const ArticlesCatalogView: React.FC<ArticlesCatalogViewProps> = ({
                   step="0.01"
                   min="0"
                   value={waPrice}
-                  onChange={(e) => setWaPrice(Number(e.target.value))}
+                  onChange={(e) => setWaPrice(parseInputNum(e.target.value, waPrice))}
                   className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-200 rounded"
                 />
               </div>

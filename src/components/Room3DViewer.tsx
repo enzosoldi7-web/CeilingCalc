@@ -569,6 +569,14 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
         const refs = sceneRefs.current;
         let needsAnother = false;
 
+        const syncExplodablePicks = (offset: number) => {
+          for (const child of pickGroup.children) {
+            if (child.userData?.isExplodablePick) {
+              child.position.y = Number(child.userData.basePickY) - offset;
+            }
+          }
+        };
+
         // Smooth exploded panels offset
         if (Math.abs(refs.currentExplodeOffset - refs.targetExplodeOffset) > 0.002) {
           refs.currentExplodeOffset = THREE.MathUtils.damp(
@@ -578,10 +586,12 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
             dt
           );
           panelsGroup.position.y = -refs.currentExplodeOffset;
+          syncExplodablePicks(refs.currentExplodeOffset);
           needsAnother = true;
         } else if (refs.currentExplodeOffset !== refs.targetExplodeOffset) {
           refs.currentExplodeOffset = refs.targetExplodeOffset;
           panelsGroup.position.y = -refs.currentExplodeOffset;
+          syncExplodablePicks(refs.currentExplodeOffset);
         }
 
         // Smooth camera preset transitions
@@ -627,10 +637,12 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
     const raycaster = sceneRefs.current.raycaster;
     raycaster.layers.set(1);
 
-    const updateMouseNDC = (clientX: number, clientY: number) => {
+    const updateMouseNDC = (clientX: number, clientY: number): boolean => {
       const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
       _rayMouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       _rayMouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      return true;
     };
 
     const rebuildDragPreviewBox = (drag: Drag3DState) => {
@@ -679,7 +691,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
     const handlePointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       pointerDownClient = { x: e.clientX, y: e.clientY };
-      updateMouseNDC(e.clientX, e.clientY);
+      if (!updateMouseNDC(e.clientX, e.clientY)) return;
       raycaster.setFromCamera(_rayMouse, camera);
       const hits = raycaster.intersectObjects(pickGroup.children, false);
       if (hits.length === 0) return;
@@ -770,7 +782,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
     const handlePointerMove = (e: PointerEvent) => {
       const drag = sceneRefs.current.drag3D;
       if (drag) {
-        updateMouseNDC(e.clientX, e.clientY);
+        if (!updateMouseNDC(e.clientX, e.clientY)) return;
         raycaster.setFromCamera(_rayMouse, camera);
         if (raycaster.ray.intersectPlane(drag.plane, _rayHit)) {
           const dxMm = (_rayHit.x - drag.startHitX) * 1000;
@@ -806,7 +818,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
       if (now - lastHoverCheck < 50) return;
       lastHoverCheck = now;
 
-      updateMouseNDC(e.clientX, e.clientY);
+      if (!updateMouseNDC(e.clientX, e.clientY)) return;
       raycaster.setFromCamera(_rayMouse, camera);
       const hits = raycaster.intersectObjects(pickGroup.children, false);
       if (hits.length > 0) {
@@ -853,7 +865,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
         e.clientY - pointerDownClient.y
       );
       if (movedDist < 5) {
-        updateMouseNDC(e.clientX, e.clientY);
+        if (!updateMouseNDC(e.clientX, e.clientY)) return;
         raycaster.setFromCamera(_rayMouse, camera);
         const hits = raycaster.intersectObjects(pickGroup.children, false);
         if (hits.length === 0) {
@@ -2236,14 +2248,15 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
               new THREE.LineBasicMaterial({ color: 0x2563eb })
             );
             selWire.position.set(cx, cellCeilH + 0.015, cz);
-            roomGroup.add(selWire);
+            panelsGroup.add(selWire);
           }
 
+          const basePickY = cellCeilH + 0.015;
           const fixPick = new THREE.Mesh(
             new THREE.BoxGeometry(0.58, 0.1, 0.58),
             new THREE.MeshBasicMaterial({ visible: false })
           );
-          fixPick.position.set(cx, cellCeilH + 0.015, cz);
+          fixPick.position.set(cx, basePickY - sceneRefs.current.currentExplodeOffset, cz);
           fixPick.layers.set(1);
           fixPick.userData = {
             obsId: `fix-${cell.row}-${cell.col}`,
@@ -2251,6 +2264,8 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
             obsLabel: `${meta.label} [${cell.row + 1},${cell.col + 1}]`,
             row: cell.row,
             col: cell.col,
+            isExplodablePick: true,
+            basePickY,
           };
           pickGroup.add(fixPick);
           continue;
