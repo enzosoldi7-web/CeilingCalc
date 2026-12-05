@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import { Building2, ChevronDown, ChevronUp, Printer } from 'lucide-react';
-import { PANEL_PRESETS, PROFILE_PRESETS } from '../engine/catalog';
 import { BomItem, CompanyProfile, Project, RoomConfig, StructuralResult } from '../types/ceiling';
 import { CadPlanCanvas } from './CadPlanCanvas';
 import { StatusLabel } from './StatusLabel';
@@ -24,8 +23,8 @@ export const ReportView: React.FC<ReportViewProps> = ({
   onUpdateCompanyProfile,
 }) => {
   const [showCompanyEditor, setShowCompanyEditor] = useState(false);
-  const activePanel = PANEL_PRESETS.find((p) => p.id === activeRoom.panelTypeId) || PANEL_PRESETS[0];
-  const activeProfile = PROFILE_PRESETS[activeRoom.profileSystemId];
+  const activePanel = activeResult.resolvedPanel;
+  const activeProfile = activeResult.resolvedProfile;
 
   const totalProjectArea = projectRoomResults.reduce((s, r) => s + r.result.areaNetM2, 0);
   const totalProjectCost = projectRoomResults.reduce((s, r) => s + r.result.totalMaterialCost, 0);
@@ -304,7 +303,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
                     {(res.effectiveRoomHeightMm / 1000).toFixed(2)} / {(res.effectiveCeilingHeightMm / 1000).toFixed(2)} m
                   </td>
                   <td className="py-2 px-2 font-mono">
-                    {PROFILE_PRESETS[r.profileSystemId]?.seriesLabel || r.profileSystemId}
+                    {res.resolvedProfile?.seriesLabel || r.profileSystemId}
                   </td>
                   <td className="py-2 px-2 text-right font-mono tabular-nums">{res.totalLoadKgM2.toFixed(1)}</td>
                   <td className="py-2 px-2 text-right font-mono tabular-nums">{res.hangers.length}</td>

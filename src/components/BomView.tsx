@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Calculator, Check, ChevronDown, ChevronUp, Download, RotateCcw, Save, Scissors } from 'lucide-react';
-import { PROFILE_PRESETS } from '../engine/catalog';
 import { calcolaComputoDaDimensioni } from '../engine/computoMetrico';
 import { optimizeCeilingCutting } from '../engine/cuttingOptimizer';
 import { BomItem, CompanyProfile, PriceOverrides, Project, RoomConfig, StructuralResult } from '../types/ceiling';
@@ -222,7 +221,7 @@ export const BomView: React.FC<BomViewProps> = ({
 
   const cuttingSummary = useMemo(() => {
     if (scope === 'room') {
-      const mainBarLen = PROFILE_PRESETS[activeRoom.profileSystemId]?.mainLengthMm || 3600;
+      const mainBarLen = activeResult.resolvedProfile?.mainLengthMm || 3600;
       return optimizeCeilingCutting(activeResult, mainBarLen);
     }
     let cutCellsCount = 0;
@@ -233,8 +232,8 @@ export const BomView: React.FC<BomViewProps> = ({
     let barsUsed = 0;
     let stockMeters = 0;
     let reusableOffcutsCount = 0;
-    for (const { room, result } of projectRoomResults) {
-      const mainBarLen = PROFILE_PRESETS[room.profileSystemId]?.mainLengthMm || 3600;
+    for (const { result } of projectRoomResults) {
+      const mainBarLen = result.resolvedProfile?.mainLengthMm || 3600;
       const opt = optimizeCeilingCutting(result, mainBarLen);
       cutCellsCount += opt.tiles.cutCellsCount;
       naivePanels += opt.tiles.naivePanels;

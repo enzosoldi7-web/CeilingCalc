@@ -19,7 +19,7 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { FIXTURE_CATALOG, PROFILE_PRESETS } from '../engine/catalog';
+import { FIXTURE_CATALOG } from '../engine/catalog';
 import {
   getCurvedWallOutline,
   getObstacleWorldAabb,
@@ -1393,21 +1393,85 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
       }
     }
 
-    // 4. Main Runners & Cross Tees (Akifix Brushed Steel / Blue T-Grid)
-    const mainRunnerMat = new THREE.MeshStandardMaterial({
-      color: 0x1d4ed8,
-      roughness: 0.24,
-      metalness: 0.84,
-    });
-    const crossTeeMat = new THREE.MeshStandardMaterial({
+    // 4. Main Runners & Cross Tees (Color-coded automatically when Stato Verifiche alerts trigger)
+    const loadProfileAlert = result.checks.find(
+      (c) => c.id === 'load-profile' && c.status !== 'ok'
+    );
+    const loadCrossAlert = result.checks.find(
+      (c) => c.id === 'load-cross' && c.status !== 'ok'
+    );
+    const deflectionAlert = result.checks.find(
+      (c) => c.id === 'deflection' && c.status !== 'ok'
+    );
+    const hangerLoadAlert = result.checks.find(
+      (c) => c.id === 'hanger-load' && c.status !== 'ok'
+    );
+    const isMainOverloaded3D = Boolean(loadProfileAlert);
+    const isCrossOverloaded3D = Boolean(loadCrossAlert);
+    const isDeflectionAlert3D = Boolean(deflectionAlert);
+    const isHangerAlert3D = Boolean(hangerLoadAlert);
+
+    const mainRunnerMat = new THREE.MeshStandardMaterial(
+      isMainOverloaded3D
+        ? {
+            color: 0xdc2626,
+            emissive: new THREE.Color(0xef4444),
+            emissiveIntensity: lightingMode === 'night' ? 0.9 : 0.48,
+            roughness: 0.25,
+            metalness: 0.42,
+          }
+        : isDeflectionAlert3D
+        ? {
+            color: 0x7c3aed,
+            emissive: new THREE.Color(0x8b5cf6),
+            emissiveIntensity: lightingMode === 'night' ? 0.85 : 0.42,
+            roughness: 0.25,
+            metalness: 0.45,
+          }
+        : {
+            color: 0x1d4ed8,
+            roughness: 0.24,
+            metalness: 0.84,
+          }
+    );
+    const mainAlertRailMat = isMainOverloaded3D
+      ? new THREE.MeshBasicMaterial({ color: 0xff2a2a })
+      : isDeflectionAlert3D
+      ? new THREE.MeshBasicMaterial({ color: 0x8b5cf6 })
+      : null;
+    const deflectionDualRailMat =
+      isMainOverloaded3D && isDeflectionAlert3D
+        ? new THREE.MeshBasicMaterial({ color: 0x9333ea })
+        : null;
+
+    const crossTeeMat = new THREE.MeshStandardMaterial(
+      isCrossOverloaded3D
+        ? {
+            color: 0xea580c,
+            emissive: new THREE.Color(0xf97316),
+            emissiveIntensity: lightingMode === 'night' ? 0.85 : 0.44,
+            roughness: 0.26,
+            metalness: 0.45,
+          }
+        : {
+            color: 0x94a3b8,
+            roughness: 0.28,
+            metalness: 0.86,
+          }
+    );
+    const crossTee600Mat = new THREE.MeshStandardMaterial({
       color: 0x94a3b8,
       roughness: 0.28,
       metalness: 0.86,
     });
 
-    const activeProfile = PROFILE_PRESETS[room.profileSystemId] || PROFILE_PRESETS['T24-38'];
+    const activeProfile = result.resolvedProfile;
     const faceW = activeProfile.faceWidthMm / 1000;
     const mainH = activeProfile.mainHeightMm / 1000;
+    const highlightMain = isMainOverloaded3D || isDeflectionAlert3D;
+    const runnerFlangeW = highlightMain ? Math.max(faceW, 0.028) : faceW;
+    const runnerFlangeH = highlightMain ? 0.006 : 0.004;
+    const runnerWebT = highlightMain ? 0.008 : 0.005;
 
     for (const seg of result.mainRunners) {
       const segCeilH = seg.ceilingHeightMm / 1000;
@@ -1417,25 +1481,60 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
       const isHoriz = Math.abs(seg.y1 - seg.y2) < 1;
 
       // Vertical web + horizontal flange for realistic inverted-T look
-      const webGeo = new THREE.BoxGeometry(isHoriz ? len : 0.005, mainH, isHoriz ? 0.005 : len);
-      const flangeGeo = new THREE.BoxGeometry(isHoriz ? len : faceW, 0.004, isHoriz ? faceW : len);
+      const webGeo = new THREE.BoxGeometry(
+        isHoriz ? len : runnerWebT,
+        mainH,
+        isHoriz ? runnerWebT : len
+      );
+      const flangeGeo = new THREE.BoxGeometry(
+        isHoriz ? len : runnerFlangeW,
+        runnerFlangeH,
+        isHoriz ? runnerFlangeW : len
+      );
       const webMesh = new THREE.Mesh(webGeo, mainRunnerMat);
       const flangeMesh = new THREE.Mesh(flangeGeo, mainRunnerMat);
       webMesh.position.set(cx, segCeilH + mainH / 2 + 0.001, cz);
-      flangeMesh.position.set(cx, segCeilH + 0.002, cz);
+      flangeMesh.position.set(cx, segCeilH + (highlightMain ? 0.001 : 0.002), cz);
       webMesh.castShadow = true;
       roomGroup.add(webMesh, flangeMesh);
+
+      if (mainAlertRailMat) {
+        const topRailGeo = new THREE.BoxGeometry(
+          isHoriz ? len : 0.012,
+          0.006,
+          isHoriz ? 0.012 : len
+        );
+        const topRailMesh = new THREE.Mesh(topRailGeo, mainAlertRailMat);
+        topRailMesh.position.set(cx, segCeilH + mainH + 0.004, cz);
+        roomGroup.add(topRailMesh);
+      }
+      if (deflectionDualRailMat) {
+        const dGeo = new THREE.BoxGeometry(
+          isHoriz ? len : 0.01,
+          0.006,
+          isHoriz ? 0.01 : len
+        );
+        const dMesh = new THREE.Mesh(dGeo, deflectionDualRailMat);
+        dMesh.position.set(
+          isHoriz ? cx : cx + 0.014,
+          segCeilH + mainH + 0.004,
+          isHoriz ? cz + 0.014 : cz
+        );
+        roomGroup.add(dMesh);
+      }
     }
 
+    const cross1200W = isCrossOverloaded3D ? Math.max(faceW, 0.025) : faceW;
+    const cross1200H = isCrossOverloaded3D ? mainH * 0.92 : mainH * 0.85;
     for (const seg of result.crossTees1200) {
       const segCeilH = seg.ceilingHeightMm / 1000;
       const len = seg.lengthMm / 1000;
       const cx = toX((seg.x1 + seg.x2) / 2);
       const cz = toZ((seg.y1 + seg.y2) / 2);
       const isHoriz = Math.abs(seg.y1 - seg.y2) < 1;
-      const geo = new THREE.BoxGeometry(isHoriz ? len : faceW, mainH * 0.85, isHoriz ? faceW : len);
+      const geo = new THREE.BoxGeometry(isHoriz ? len : cross1200W, cross1200H, isHoriz ? cross1200W : len);
       const mesh = new THREE.Mesh(geo, crossTeeMat);
-      mesh.position.set(cx, segCeilH + (mainH * 0.85) / 2 + 0.001, cz);
+      mesh.position.set(cx, segCeilH + cross1200H / 2 + 0.001, cz);
       roomGroup.add(mesh);
     }
 
@@ -1446,7 +1545,7 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
       const cz = toZ((seg.y1 + seg.y2) / 2);
       const isHoriz = Math.abs(seg.y1 - seg.y2) < 1;
       const geo = new THREE.BoxGeometry(isHoriz ? len : faceW, mainH * 0.72, isHoriz ? faceW : len);
-      const mesh = new THREE.Mesh(geo, crossTeeMat);
+      const mesh = new THREE.Mesh(geo, crossTee600Mat);
       mesh.position.set(cx, segCeilH + (mainH * 0.72) / 2 + 0.001, cz);
       roomGroup.add(mesh);
     }
@@ -1867,21 +1966,54 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
 
     // 5. Composite 3-Part Hanger Assemblies (Pendini: Anchor Plate + Rod + Spring Clip)
     if (result.hangers.length > 0) {
-      const hangerRadius = room.hangerTypeId === 'nonius-rigido' ? 0.011 : 0.0065;
+      const isNonius = /nonius/i.test(result.resolvedHanger.name || room.hangerTypeId);
+      const hangerRadius = isHangerAlert3D ? 0.013 : isNonius ? 0.011 : 0.0065;
       const rodGeo = new THREE.CylinderGeometry(hangerRadius, hangerRadius, 1, 8);
-      const rodMat = new THREE.MeshStandardMaterial({
-        color: 0x334155,
-        roughness: 0.3,
-        metalness: 0.88,
-      });
+      const rodMat = new THREE.MeshStandardMaterial(
+        isHangerAlert3D
+          ? {
+              color: 0xc026d3,
+              emissive: new THREE.Color(0xe879f9),
+              emissiveIntensity: lightingMode === 'night' ? 0.9 : 0.5,
+              roughness: 0.25,
+              metalness: 0.4,
+            }
+          : {
+              color: 0x334155,
+              roughness: 0.3,
+              metalness: 0.88,
+            }
+      );
       const hangerInst = new THREE.InstancedMesh(rodGeo, rodMat, result.hangers.length);
 
-      const plateGeo = new THREE.BoxGeometry(0.065, 0.012, 0.065);
-      const plateMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.45, metalness: 0.78 });
+      const plateSize = isHangerAlert3D ? 0.095 : 0.065;
+      const plateGeo = new THREE.BoxGeometry(plateSize, isHangerAlert3D ? 0.018 : 0.012, plateSize);
+      const plateMat = new THREE.MeshStandardMaterial(
+        isHangerAlert3D
+          ? {
+              color: 0xa21caf,
+              emissive: new THREE.Color(0xd946ef),
+              emissiveIntensity: 0.45,
+              roughness: 0.3,
+              metalness: 0.4,
+            }
+          : { color: 0x475569, roughness: 0.45, metalness: 0.78 }
+      );
       const plateInst = new THREE.InstancedMesh(plateGeo, plateMat, result.hangers.length);
 
-      const clipGeo = new THREE.BoxGeometry(0.032, 0.042, 0.032);
-      const clipMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.35, metalness: 0.72 });
+      const clipSize = isHangerAlert3D ? 0.048 : 0.032;
+      const clipGeo = new THREE.BoxGeometry(clipSize, isHangerAlert3D ? 0.056 : 0.042, clipSize);
+      const clipMat = new THREE.MeshStandardMaterial(
+        isHangerAlert3D
+          ? {
+              color: 0xc026d3,
+              emissive: new THREE.Color(0xe879f9),
+              emissiveIntensity: 0.55,
+              roughness: 0.25,
+              metalness: 0.45,
+            }
+          : { color: 0x1d4ed8, roughness: 0.35, metalness: 0.72 }
+      );
       const clipInst = new THREE.InstancedMesh(clipGeo, clipMat, result.hangers.length);
 
       result.hangers.forEach((pt, idx) => {
@@ -1972,6 +2104,18 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
         metalness: 0.02,
         transparent: panelMode === 'ghost',
         opacity: panelMode === 'ghost' ? 0.34 : 1.0,
+        depthWrite: panelMode === 'solid',
+      });
+
+      const criticalCutTileMat = new THREE.MeshStandardMaterial({
+        color: 0xfbbf24,
+        emissive: new THREE.Color(0xd97706),
+        emissiveIntensity: lightingMode === 'night' ? 0.55 : 0.28,
+        map: tileTex,
+        roughness: 0.78,
+        metalness: 0.04,
+        transparent: panelMode === 'ghost',
+        opacity: panelMode === 'ghost' ? 0.65 : 1.0,
         depthWrite: panelMode === 'solid',
       });
 
@@ -2066,6 +2210,15 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
           fixGroup.position.set(cx, cellCeilH + 0.012, cz);
           panelsGroup.add(fixGroup);
 
+          if (isCrossOverloaded3D && !cell.independentSuspension) {
+            const alertFixWire = new THREE.LineSegments(
+              new THREE.EdgesGeometry(new THREE.BoxGeometry(0.6, 0.06, 0.6)),
+              new THREE.LineBasicMaterial({ color: 0xea580c })
+            );
+            alertFixWire.position.set(cx, cellCeilH + 0.01, cz);
+            panelsGroup.add(alertFixWire);
+          }
+
           const isSelFix =
             selected3DItem?.kind === 'fixture' &&
             selected3DItem.row === cell.row &&
@@ -2096,7 +2249,14 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
           continue;
         }
 
-        const matToUse = cell.isDroppedZone ? dropTileMat : cell.status === 'full' ? tileMat : cutTileMat;
+        const isCriticalCut = cell.status === 'cut' && cell.minCutDimMm < 150;
+        const matToUse = isCriticalCut
+          ? criticalCutTileMat
+          : cell.isDroppedZone
+          ? dropTileMat
+          : cell.status === 'full'
+          ? tileMat
+          : cutTileMat;
 
         for (const cr of cell.clipRects) {
           const touchesObstacleCurve =
@@ -2153,6 +2313,23 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
               }
             }
           }
+        }
+      }
+    } else if (result.criticalCutCount > 0) {
+      // Even in Solo Orditura mode, highlight critical perimeter cut zones (<150mm) with amber frames
+      const amberWireMat = new THREE.LineBasicMaterial({ color: 0xd97706 });
+      for (const cell of result.cells) {
+        if (cell.status !== 'cut' || cell.minCutDimMm >= 150) continue;
+        const cellCeilH = cell.ceilingHeightMm / 1000;
+        for (const cr of cell.clipRects) {
+          const pw = Math.max(0.02, cr.w / 1000 - 0.012);
+          const ph = Math.max(0.02, cr.h / 1000 - 0.012);
+          const wire = new THREE.LineSegments(
+            new THREE.EdgesGeometry(new THREE.BoxGeometry(pw, 0.018, ph)),
+            amberWireMat
+          );
+          wire.position.set(toX(cr.x + cr.w / 2), cellCeilH + 0.008, toZ(cr.y + cr.h / 2));
+          roomGroup.add(wire);
         }
       }
     }
@@ -2484,6 +2661,56 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
             Stanza H {(result.effectiveRoomHeightMm / 1000).toFixed(2)} m · Controsoffitto H{' '}
             {(result.effectiveCeilingHeightMm / 1000).toFixed(2)} m · Plenum {result.effectivePlenumMm} mm
           </div>
+          {(() => {
+            const loadChk = result.checks.find((c) => c.id === 'load-profile' && c.status !== 'ok');
+            const crossChk = result.checks.find((c) => c.id === 'load-cross' && c.status !== 'ok');
+            const deflChk = result.checks.find((c) => c.id === 'deflection' && c.status !== 'ok');
+            const hangChk = result.checks.find((c) => c.id === 'hanger-load' && c.status !== 'ok');
+            const hasCuts = result.criticalCutCount > 0;
+            if (!loadChk && !crossChk && !deflChk && !hangChk && !hasCuts) return null;
+            return (
+              <div className="flex flex-wrap gap-1.5 max-w-full">
+                {loadChk && (
+                  <div className="bg-red-600/95 text-white border border-red-700 rounded px-2.5 py-1 text-[11px] font-medium inline-flex items-center gap-1.5 shadow-xs">
+                    <span className="w-2 h-2 rounded-full bg-white inline-block shrink-0" aria-hidden="true" />
+                    <span>
+                      Rosso = Orditura principale ({loadChk.demandValue.toFixed(1)}/{loadChk.capacityValue.toFixed(1)} kg/m²)
+                    </span>
+                  </div>
+                )}
+                {crossChk && (
+                  <div className="bg-orange-600/95 text-white border border-orange-700 rounded px-2.5 py-1 text-[11px] font-medium inline-flex items-center gap-1.5 shadow-xs">
+                    <span className="w-2 h-2 rounded-full bg-white inline-block shrink-0" aria-hidden="true" />
+                    <span>
+                      Arancione = Traversini 1200 ({crossChk.demandValue.toFixed(1)}/{crossChk.capacityValue.toFixed(1)} kg)
+                    </span>
+                  </div>
+                )}
+                {deflChk && (
+                  <div className="bg-violet-600/95 text-white border border-violet-700 rounded px-2.5 py-1 text-[11px] font-medium inline-flex items-center gap-1.5 shadow-xs">
+                    <span className="w-2 h-2 rounded-full bg-white inline-block shrink-0" aria-hidden="true" />
+                    <span>
+                      Viola = Freccia campate ({deflChk.demandValue.toFixed(2)}/{deflChk.capacityValue.toFixed(2)} mm)
+                    </span>
+                  </div>
+                )}
+                {hangChk && (
+                  <div className="bg-fuchsia-600/95 text-white border border-fuchsia-700 rounded px-2.5 py-1 text-[11px] font-medium inline-flex items-center gap-1.5 shadow-xs">
+                    <span className="w-2 h-2 rounded-full bg-white inline-block shrink-0" aria-hidden="true" />
+                    <span>
+                      Fucsia = Pendini/Tasselli ({hangChk.demandValue.toFixed(1)}/{hangChk.capacityValue.toFixed(1)} kg)
+                    </span>
+                  </div>
+                )}
+                {hasCuts && (
+                  <div className="bg-amber-600/95 text-white border border-amber-700 rounded px-2.5 py-1 text-[11px] font-medium inline-flex items-center gap-1.5 shadow-xs">
+                    <span className="w-2 h-2 rounded-full bg-white inline-block shrink-0" aria-hidden="true" />
+                    <span>Ambra = Tagli &lt;150 mm ({result.criticalCutCount} pz)</span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {activeDragReadout ? (
             <div className="bg-blue-700 text-white border border-blue-800 rounded px-3 py-1.5 text-xs font-mono tabular-nums inline-flex items-center gap-1.5 self-start">
@@ -2856,9 +3083,41 @@ export const Room3DViewer: React.FC<Room3DViewerProps> = ({
           Trascina per ruotare · Rotella per zoom · Tasto destro per spostare
           {hasAnyRibasso ? ' · Trascina un ribasso direttamente in 3D per riposizionarlo' : ''}
         </span>
-        <span className="font-mono tabular-nums text-slate-700">
-          Portanti: <strong>{result.mainRunners.length}</strong> · Pendini:{' '}
-          <strong>{result.hangers.length}</strong> (taglio ≈ <strong>{result.hangerCutLengthMm} mm</strong>)
+        <span className="font-mono tabular-nums text-slate-700 inline-flex flex-wrap items-center gap-2">
+          {result.checks.some((c) => c.id === 'load-profile' && c.status !== 'ok') && (
+            <span className="inline-flex items-center gap-1 text-red-700 font-semibold font-sans">
+              <span className="w-3 h-1.5 bg-red-600 inline-block rounded-xs" aria-hidden="true" />
+              <span>Portanti</span>
+            </span>
+          )}
+          {result.checks.some((c) => c.id === 'load-cross' && c.status !== 'ok') && (
+            <span className="inline-flex items-center gap-1 text-orange-700 font-semibold font-sans">
+              <span className="w-3 h-1.5 bg-orange-600 inline-block rounded-xs" aria-hidden="true" />
+              <span>Traversini</span>
+            </span>
+          )}
+          {result.checks.some((c) => c.id === 'deflection' && c.status !== 'ok') && (
+            <span className="inline-flex items-center gap-1 text-violet-700 font-semibold font-sans">
+              <span className="w-3 h-1.5 bg-violet-600 inline-block rounded-xs" aria-hidden="true" />
+              <span>Freccia</span>
+            </span>
+          )}
+          {result.checks.some((c) => c.id === 'hanger-load' && c.status !== 'ok') && (
+            <span className="inline-flex items-center gap-1 text-fuchsia-700 font-semibold font-sans">
+              <span className="w-2.5 h-2.5 bg-fuchsia-600 inline-block rounded-full" aria-hidden="true" />
+              <span>Pendini/Tasselli</span>
+            </span>
+          )}
+          {result.criticalCutCount > 0 && (
+            <span className="inline-flex items-center gap-1 text-amber-800 font-semibold font-sans">
+              <span className="w-2.5 h-2.5 bg-amber-500 inline-block rounded-xs" aria-hidden="true" />
+              <span>Tagli &lt;150 mm</span>
+            </span>
+          )}
+          <span>
+            Portanti: <strong>{result.mainRunners.length}</strong> · Pendini:{' '}
+            <strong>{result.hangers.length}</strong> (taglio ≈ <strong>{result.hangerCutLengthMm} mm</strong>)
+          </span>
         </span>
       </div>
     </div>

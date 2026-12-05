@@ -1,10 +1,8 @@
 import {
-  ANCHOR_PRESETS,
+  DEFAULT_AKIFIX_CEILING_CATALOG,
   DEFAULT_BASE_PRICES,
   FIXTURE_CATALOG,
-  HANGER_PRESETS,
-  PANEL_PRESETS,
-  PROFILE_PRESETS,
+  resolveCatalogSelection,
 } from './catalog';
 import { buildComputoFromStructuralMetrics } from './computoMetrico';
 import {
@@ -24,6 +22,7 @@ import {
   RoomGeometryInfo,
 } from './roomGeometry';
 import {
+  ArticlesCatalog,
   BomItem,
   CheckStatus,
   CutCorner,
@@ -34,7 +33,9 @@ import {
   GridSegment,
   GridTileCell,
   HangerPoint,
+  PanelPreset,
   Point2D,
+  ProfilePreset,
   RoomConfig,
   RoomObstacle,
   StructuralResult,
@@ -679,12 +680,49 @@ function getBlockingAndDropObstacles(
   return { blockingBoxes, curvedBlockingObs, dropSpecs };
 }
 
+function parsePanelEdgeCompatibility(panel: PanelPreset): {
+  requiresT24: boolean;
+  requiresT15: boolean;
+  preferredWallAngleColor: 'nero' | 'argento' | 'bianco';
+} {
+  const haystack = `${panel.edgeType || ''} ${panel.name || ''} ${panel.notes || ''}`;
+  const requiresT24 =
+    /\b(24|t24|sl24|lay-in\s*24|per\s*orditura\s*t24|su\s*sl24)\b/i.test(haystack) &&
+    !/\b(15|t15|sl15|ut15|microlook)\b/i.test(panel.edgeType || '');
+  const requiresT15 =
+    !requiresT24 && /\b(15|t15|sl15|ut15|microlook)\b/i.test(`${panel.edgeType || ''} ${panel.notes || ''}`);
+
+  let preferredWallAngleColor: 'nero' | 'argento' | 'bianco' = 'bianco';
+  if (/\b(nero|ral\s*9005|black)\b/i.test(haystack)) {
+    preferredWallAngleColor = 'nero';
+  } else if (/\b(argento|silver|alluminio|inox)\b/i.test(haystack)) {
+    preferredWallAngleColor = 'argento';
+  }
+  return { requiresT24, requiresT15, preferredWallAngleColor };
+}
+
+export function getPanelProfileCompatibilityWarning(
+  panel: PanelPreset,
+  profile: ProfilePreset
+): string | null {
+  const { requiresT24, requiresT15 } = parsePanelEdgeCompatibility(panel);
+  if (requiresT24 && profile.faceWidthMm < 24) {
+    return `Il pannello (${panel.edgeType || panel.sku}) richiede orditura base 24 mm (es. SL24), mentre è selezionato ${profile.seriesLabel} (${profile.faceWidthMm} mm).`;
+  }
+  if (requiresT15 && profile.faceWidthMm > 16) {
+    return `Il pannello (${panel.edgeType || panel.sku}) è studiato per orditura stretta 15 mm (es. SL15/UT15), mentre è selezionato ${profile.seriesLabel} (${profile.faceWidthMm} mm).`;
+  }
+  return null;
+}
+
 /**
- * Calcola automaticamente l'orditura ottimale in base alle dimensioni della stanza,
- * agli obblighi presenti (colonne, scale dritte/a chiocciola, muri dritti/arrotondati, rientranze, soppalchi, abbassi)
- * e alle altezze stanza / controsoffitto.
+ * Calcola automaticamente l'orditura ottimale e compatibile in base al pannello selezionato,
+ * alle dimensioni della stanza, agli obblighi presenti e alle altezze stanza / controsoffitto.
  */
-export function computeAutoFramingPatch(room: RoomConfig): Partial<RoomConfig> {
+export function computeAutoFramingPatch(
+  room: RoomConfig,
+  catalog: ArticlesCatalog = DEFAULT_AKIFIX_CEILING_CATALOG
+): Partial<RoomConfig> {
   const effectiveRoomH = Math.max(2000, room.roomHeightMm || 3200);
   const effectiveCeilingH = Math.min(effectiveRoomH - 80, Math.max(1800, room.ceilingHeightMm || 2700));
   const plenum = Math.max(80, effectiveRoomH - effectiveCeilingH);
@@ -714,33 +752,160 @@ export function computeAutoFramingPatch(room: RoomConfig): Partial<RoomConfig> {
   const scoreOffset = evaluateAlignmentScore(room, evalRects, curvedBlockingObs, polyForEval, geom.bounds, 'centered-offset');
   const alignment: GridAlignment = scoreOffset > scoreCentered ? 'centered-offset' : 'centered';
 
-  // 3. Hanger type & spacing based on plenum height (including deep drops) and panel load
-  const panelPreset = PANEL_PRESETS.find((p) => p.id === room.panelTypeId) || PANEL_PRESETS[0];
-  const panelWeight =
-    room.panelTypeId === 'custom' ? room.customPanelWeightKgM2 : panelPreset.weightKgM2;
-  const currentProfile = PROFILE_PRESETS[room.profileSystemId] || PROFILE_PRESETS['T24-38'];
-  const totalEstLoad = panelWeight + currentProfile.selfWeightKgM2 + (room.additionalLoadKgM2 || 0);
+  // 3. Compatible framing system (Profile, Hanger Spacing, Hanger, Anchor, Wall Angle) for the active panel
+  const {
+    panel: panelPreset,
+    profile: fallbackProfile,
+    hanger: fallbackHanger,
+    anchor: fallbackAnchor,
+    wallAngle: fallbackWallAngle,
+  } = resolveCatalogSelection(room, catalog);
 
-  let hangerTypeId: RoomConfig['hangerTypeId'] = 'molla-doppia';
-  if (maxDropPlenum > 900) {
-    hangerTypeId = 'barra-m6';
-  } else if (maxDropPlenum > 450 || totalEstLoad > 8.5) {
-    hangerTypeId = 'nonius-rigido';
+  const panelWeight = panelPreset.weightKgM2;
+  const extraKgM2 = Math.max(0, room.additionalLoadKgM2 || 0);
+  const safety = Math.max(1.0, room.safetyFactor || 1.5);
+  const mainBay = room.mainRunnerSpacingMm || 1200;
+
+  const evalAreaM2 = Math.max(
+    1,
+    evalRects.reduce((s, r) => s + Math.max(0, (r.x2 - r.x1) * (r.y2 - r.y1)) / 1_000_000, 0)
+  );
+  let fixturesOnGridKg = 0;
+  let maxSingleFixtureKg = 0;
+  for (const fx of room.fixtures || []) {
+    if (fx.independentSuspension) continue;
+    const wKg = FIXTURE_CATALOG[fx.type]?.weightKg || 0;
+    fixturesOnGridKg += wKg;
+    if (wKg > maxSingleFixtureKg) maxSingleFixtureKg = wKg;
+  }
+  const fixtureAvgKgM2 = fixturesOnGridKg / evalAreaM2;
+
+  const { requiresT24, requiresT15, preferredWallAngleColor } = parsePanelEdgeCompatibility(panelPreset);
+
+  // Filter profiles compatible with panel edge geometry; fall back to full list if catalog lacks that width
+  const widthMatchedProfiles = catalog.profiles.filter((pr) => {
+    if (requiresT24) return pr.faceWidthMm >= 24;
+    if (requiresT15) return pr.faceWidthMm <= 16;
+    return true;
+  });
+  const candidateProfiles =
+    widthMatchedProfiles.length > 0
+      ? widthMatchedProfiles
+      : catalog.profiles.length > 0
+      ? catalog.profiles
+      : [fallbackProfile];
+
+  // Prefer standard 24mm/15mm baseline first, then high-capacity profiles (sort ascending capacity so light panels stay on SL24/SL15, heavy upgrade automatically)
+  const orderedProfiles = [...candidateProfiles].sort((a, b) => {
+    // Prefer 24mm for Lay-on universal panels unless edge specifies 15mm
+    if (!requiresT15 && a.faceWidthMm !== b.faceWidthMm) {
+      if (a.faceWidthMm === 24) return -1;
+      if (b.faceWidthMm === 24) return 1;
+    }
+    return a.maxLoadKgM2At1200 - b.maxLoadKgM2At1200;
+  });
+
+  const candidateSpacings =
+    maxDropPlenum > 1000 ? [900, 600] : maxDropPlenum > 700 ? [1000, 900, 600] : [1200, 1000, 900, 600];
+
+  let chosenProfile = orderedProfiles[0];
+  let chosenSpacing = candidateSpacings[0];
+  let foundSafePair = false;
+
+  // Try standard spacing (1200/1000) across compatible profiles first, then tighten spacing if needed
+  for (const sp of candidateSpacings) {
+    for (const pr of orderedProfiles) {
+      const totalLoad = panelWeight + pr.selfWeightKgM2 + fixtureAvgKgM2 + extraKgM2;
+      const designLoad = totalLoad * safety;
+      const spanScale = Math.min(2.2, Math.pow(1200 / sp, 1.45));
+      const maxLoad = pr.maxLoadKgM2At1200 * spanScale;
+
+      const qLineNmm = ((totalLoad * (mainBay / 1000)) * GRAVITY) / 1000;
+      const pointN = maxSingleFixtureKg * GRAVITY * 0.5;
+      const deflectionMm =
+        (qLineNmm * Math.pow(sp, 4)) / (185 * STEEL_E_MPA * pr.ixMainMm4) +
+        (pointN * Math.pow(sp, 3)) / (96 * STEEL_E_MPA * pr.ixMainMm4);
+      const deflectionLimitMm = Math.min(3.0, sp / 400);
+
+      if (designLoad <= maxLoad * 0.83 && deflectionMm <= deflectionLimitMm * 0.83) {
+        chosenProfile = pr;
+        chosenSpacing = sp;
+        foundSafePair = true;
+        break;
+      }
+    }
+    if (foundSafePair) break;
   }
 
-  let hangerSpacingMm = 1200;
-  if (totalEstLoad > 10.5 || maxDropPlenum > 1000) {
-    hangerSpacingMm = 900;
-  } else if (totalEstLoad > 8.0) {
-    hangerSpacingMm = 1000;
+  if (!foundSafePair) {
+    // Pick the strongest compatible profile and tightest spacing
+    chosenProfile = [...candidateProfiles].sort((a, b) => b.maxLoadKgM2At1200 - a.maxLoadKgM2At1200)[0];
+    chosenSpacing = 600;
   }
 
-  const profileSystemId: RoomConfig['profileSystemId'] =
-    totalEstLoad > 9.5 || maxDropPlenum > 900
-      ? 'T24-38'
-      : room.profileSystemId === 'T15-38'
-      ? 'T15-38'
-      : 'T24-38';
+  const finalTotalLoad = panelWeight + chosenProfile.selfWeightKgM2 + fixtureAvgKgM2 + extraKgM2;
+  const tribAreaHangerM2 = (mainBay / 1000) * (chosenSpacing / 1000);
+  const estMaxHangerLoadKg = (finalTotalLoad * tribAreaHangerM2 + maxSingleFixtureKg * 0.5) * safety;
+  const requiredSupportCapacityKg = estMaxHangerLoadKg / 0.80;
+
+  let hangerTypeId: RoomConfig['hangerTypeId'] = fallbackHanger.id;
+  if (catalog.hangers.length > 0) {
+    const capableHangers = catalog.hangers.filter((h) => h.capacityKg >= requiredSupportCapacityKg);
+    const pool =
+      capableHangers.length > 0
+        ? capableHangers
+        : [...catalog.hangers].sort((a, b) => b.capacityKg - a.capacityKg);
+
+    const rigidHanger = pool.find((h) => h.id === 'namcsu-11001ns' || /nonius/i.test(h.name));
+    const heavyHanger =
+      pool.find((h) => h.id === 'namcsu-11005' || /anti-basculamento|rinforz/i.test(h.name)) ||
+      [...pool].sort((a, b) => b.capacityKg - a.capacityKg)[0];
+    const standardHanger =
+      pool.find((h) => h.id === 'namcsu-14020' || /doppio pendino|molla/i.test(h.name)) || pool[0];
+
+    if (maxDropPlenum > 450 && rigidHanger) {
+      hangerTypeId = rigidHanger.id;
+    } else if (finalTotalLoad > 8.0 || maxDropPlenum > 900) {
+      hangerTypeId = heavyHanger.id;
+    } else {
+      hangerTypeId = standardHanger.id;
+    }
+  }
+
+  let anchorTypeId: RoomConfig['anchorTypeId'] = fallbackAnchor.id;
+  if (catalog.anchors.length > 0) {
+    const capableAnchors = catalog.anchors.filter((a) => a.capacityKg >= requiredSupportCapacityKg);
+    const anchorPool =
+      capableAnchors.length > 0
+        ? capableAnchors
+        : [...catalog.anchors].sort((a, b) => b.capacityKg - a.capacityKg);
+    const heavyAnchor =
+      anchorPool.find((a) => a.id === 'nf-21001' || /espansione|8×45/i.test(`${a.name} ${a.dimensionsLabel || ''}`)) ||
+      [...anchorPool].sort((a, b) => b.capacityKg - a.capacityKg)[0];
+    const standardAnchor =
+      anchorPool.find((a) => a.id === 'nf-10003' || /devil|percussione/i.test(a.name)) || anchorPool[0];
+
+    if (finalTotalLoad > 7.5 || maxDropPlenum > 450 || estMaxHangerLoadKg > 22) {
+      anchorTypeId = heavyAnchor.id;
+    } else {
+      anchorTypeId = standardAnchor.id;
+    }
+  }
+
+  let wallAngleId = fallbackWallAngle.id;
+  let wallAngleWidthMm = fallbackWallAngle.faceWidthMm;
+  if (catalog.wallAngles.length > 0) {
+    const colorMatched = catalog.wallAngles.filter((w) =>
+      new RegExp(preferredWallAngleColor, 'i').test(`${w.colorName} ${w.name}`)
+    );
+    const waPool = colorMatched.length > 0 ? colorMatched : catalog.wallAngles;
+    const widthMatched = waPool.filter((w) =>
+      requiresT24 ? w.faceWidthMm >= 24 : requiresT15 ? w.faceWidthMm <= 24 : true
+    );
+    const chosenWallAngle = (widthMatched.length > 0 ? widthMatched : waPool)[0];
+    wallAngleId = chosenWallAngle.id;
+    wallAngleWidthMm = chosenWallAngle.faceWidthMm;
+  }
 
   const stabilityBracingEnabled = maxDropPlenum >= 700;
 
@@ -750,21 +915,33 @@ export function computeAutoFramingPatch(room: RoomConfig): Partial<RoomConfig> {
     plenumHeightMm: plenum,
     orientation,
     alignment,
+    profileSystemId: chosenProfile.id,
+    hangerSpacingMm: chosenSpacing,
     hangerTypeId,
-    hangerSpacingMm,
-    profileSystemId,
+    anchorTypeId,
+    wallAngleId,
+    wallAngleWidthMm,
     stabilityBracingEnabled,
   };
 }
 
-export function calculateRoomStructural(room: RoomConfig): StructuralResult {
+export function calculateRoomStructural(
+  room: RoomConfig,
+  catalog: ArticlesCatalog = DEFAULT_AKIFIX_CEILING_CATALOG
+): StructuralResult {
   const effectiveRoomHeightMm = Math.max(2000, room.roomHeightMm || 3200);
   const effectiveCeilingHeightMm = Math.min(
     effectiveRoomHeightMm - 80,
     Math.max(1800, room.ceilingHeightMm || 2700)
   );
   const effectivePlenumMm = Math.max(80, effectiveRoomHeightMm - effectiveCeilingHeightMm);
-  const profile = PROFILE_PRESETS[room.profileSystemId] || PROFILE_PRESETS['T24-38'];
+  const {
+    panel: panelPreset,
+    profile,
+    hanger: hangerPreset,
+    anchor: anchorPreset,
+    wallAngle: wallAnglePreset,
+  } = resolveCatalogSelection(room, catalog);
   const hangerCutLengthMm = Math.max(40, effectivePlenumMm - profile.mainHeightMm);
 
   const { geom, polygon, rects: baseRects } = getRoomRectsAndGeom(room);
@@ -1213,11 +1390,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     }
   }
 
-  const panelPreset = PANEL_PRESETS.find((p) => p.id === room.panelTypeId) || PANEL_PRESETS[0];
-  const panelWeightKgM2 =
-    room.panelTypeId === 'custom' ? Math.max(0.5, room.customPanelWeightKgM2) : panelPreset.weightKgM2;
-  const hangerPreset = HANGER_PRESETS.find((h) => h.id === room.hangerTypeId) || HANGER_PRESETS[0];
-  const anchorPreset = ANCHOR_PRESETS.find((a) => a.id === room.anchorTypeId) || ANCHOR_PRESETS[0];
+  const panelWeightKgM2 = panelPreset.weightKgM2;
 
   const gridWeightKgM2 = profile.selfWeightKgM2;
   const fixtureAvgKgM2 = areaNetM2 > 0 ? fixturesTotalKg / areaNetM2 : 0;
@@ -1316,7 +1489,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     ? 'warning'
     : 'ok';
 
-  // Bill of Materials (Computo) — Catalogo Akifix Star Line (barre portanti da 3600 mm)
+  // Bill of Materials (Computo) — Catalogo Akifix Ceiling
   const waste = Math.max(0, room.wastePercent ?? 5);
   const wasteMult = 1 + waste / 100;
 
@@ -1325,15 +1498,19 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
   const grossPanelTiles = Math.ceil(netPanelTiles * wasteMult);
   const netPanelM2 = netPanelTiles * 0.36;
   const grossPanelM2 = netPanelM2 * wasteMult;
-  const panelPacks = Math.ceil(grossPanelTiles / panelPreset.packTiles);
-  const panelUnitPrice = room.priceOverrides['PANN-60'] ?? panelPreset.unitPriceM2;
+  const panelPacks = Math.ceil(grossPanelTiles / Math.max(1, panelPreset.packTiles));
+  const panelUnitPrice =
+    room.priceOverrides[panelPreset.sku] ??
+    room.priceOverrides['PANN-60'] ??
+    panelPreset.unitPriceM2;
 
-  const mainBarLengthM = profile.mainLengthMm / 1000;
+  const mainBarLengthM = Math.max(1, profile.mainLengthMm / 1000);
   const mainRunnerNetM = mainRunners.reduce((acc, s) => acc + s.lengthMm / 1000, 0);
   const mainRunnerGrossBars = Math.ceil((mainRunnerNetM * wasteMult) / mainBarLengthM);
   const mainRunnerPrice =
     room.priceOverrides[profile.mainSku] ??
     room.priceOverrides['PORT-3700'] ??
+    profile.mainUnitPrice ??
     DEFAULT_BASE_PRICES[profile.mainSku] ??
     7.6;
 
@@ -1342,6 +1519,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
   const cross1200Price =
     room.priceOverrides[profile.cross1200Sku] ??
     room.priceOverrides['TRAV-1200'] ??
+    profile.cross1200UnitPrice ??
     DEFAULT_BASE_PRICES[profile.cross1200Sku] ??
     2.55;
 
@@ -1350,16 +1528,20 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
   const cross600Price =
     room.priceOverrides[profile.cross600Sku] ??
     room.priceOverrides['TRAV-600'] ??
+    profile.cross600UnitPrice ??
     DEFAULT_BASE_PRICES[profile.cross600Sku] ??
     1.4;
 
   // Include perimeter around obstacles + step transitions on lowered abbassi
+  const wallAngleBarLengthM = Math.max(1, wallAnglePreset.lengthMm / 1000);
   const wallAngleNetM = perimeterM + extraDropPerimeterM;
-  const wallAngleGrossBars = Math.ceil((wallAngleNetM * wasteMult) / 3.0);
+  const wallAngleGrossBars = Math.ceil((wallAngleNetM * wasteMult) / wallAngleBarLengthM);
   const wallAnglePrice =
+    room.priceOverrides[wallAnglePreset.sku] ??
+    room.priceOverrides['AS3000W'] ??
     room.priceOverrides['AK-ANG-3000'] ??
-    room.priceOverrides['ANG-3000'] ??
-    DEFAULT_BASE_PRICES['AK-ANG-3000'] ??
+    wallAnglePreset.unitPrice ??
+    DEFAULT_BASE_PRICES[wallAnglePreset.sku] ??
     4.85;
 
   const hangerNetPcs = hangers.length;
@@ -1375,9 +1557,9 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
 
   const braceNetPcs = stabilityBraces.length;
   const bracePrice =
+    room.priceOverrides['NAMCSU12010'] ??
     room.priceOverrides['AK-RINF-45'] ??
-    room.priceOverrides['RINFORZO-45'] ??
-    DEFAULT_BASE_PRICES['AK-RINF-45'] ??
+    DEFAULT_BASE_PRICES['NAMCSU12010'] ??
     24.0;
 
   const anchorNetPcs = hangerNetPcs + braceNetPcs * 4;
@@ -1385,9 +1567,9 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
 
   const bom: BomItem[] = [
     {
-      sku: 'PANN-60',
+      sku: panelPreset.sku || 'PANN-60',
       category: 'Pannelli',
-      description: `Pannelli 600×600 mm — ${panelPreset.name}`,
+      description: `Pannelli 600×600×${panelPreset.thicknessMm} mm — ${panelPreset.name}`,
       unit: 'm²',
       netQty: netPanelM2,
       wastePercent: waste,
@@ -1408,7 +1590,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
       wastePercent: waste,
       grossQty: mainRunnerGrossBars,
       packSize: profile.mainPackSize,
-      packsRequired: Math.ceil(mainRunnerGrossBars / profile.mainPackSize),
+      packsRequired: Math.ceil(mainRunnerGrossBars / Math.max(1, profile.mainPackSize)),
       unitPrice: mainRunnerPrice,
       totalPrice: mainRunnerGrossBars * mainRunnerPrice,
     },
@@ -1421,7 +1603,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
       wastePercent: waste,
       grossQty: cross1200GrossPcs,
       packSize: profile.cross1200PackSize,
-      packsRequired: Math.ceil(cross1200GrossPcs / profile.cross1200PackSize),
+      packsRequired: Math.ceil(cross1200GrossPcs / Math.max(1, profile.cross1200PackSize)),
       unitPrice: cross1200Price,
       totalPrice: cross1200GrossPcs * cross1200Price,
     },
@@ -1434,20 +1616,20 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
       wastePercent: waste,
       grossQty: cross600GrossPcs,
       packSize: profile.cross600PackSize,
-      packsRequired: Math.ceil(cross600GrossPcs / profile.cross600PackSize),
+      packsRequired: Math.ceil(cross600GrossPcs / Math.max(1, profile.cross600PackSize)),
       unitPrice: cross600Price,
       totalPrice: cross600GrossPcs * cross600Price,
     },
     {
-      sku: 'AK-ANG-3000',
+      sku: wallAnglePreset.sku,
       category: 'Orditura',
-      description: `Angolare Perimetrale a L Akifix ${room.wallAngleWidthMm}×24 mm (L = 3000 mm · incl. contorni obblighi/abbassi)`,
+      description: `${wallAnglePreset.name} (L = ${wallAnglePreset.lengthMm} mm · incl. contorni obblighi/abbassi)`,
       unit: 'pz',
-      netQty: Math.ceil(wallAngleNetM / 3.0),
+      netQty: Math.ceil(wallAngleNetM / wallAngleBarLengthM),
       wastePercent: waste,
       grossQty: wallAngleGrossBars,
-      packSize: 30,
-      packsRequired: Math.ceil(wallAngleGrossBars / 30),
+      packSize: wallAnglePreset.packSize,
+      packsRequired: Math.ceil(wallAngleGrossBars / Math.max(1, wallAnglePreset.packSize)),
       unitPrice: wallAnglePrice,
       totalPrice: wallAngleGrossBars * wallAnglePrice,
     },
@@ -1460,7 +1642,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
       wastePercent: waste,
       grossQty: hangerGrossPcs,
       packSize: hangerPreset.packSize,
-      packsRequired: Math.ceil(hangerGrossPcs / hangerPreset.packSize),
+      packsRequired: Math.ceil(hangerGrossPcs / Math.max(1, hangerPreset.packSize)),
       unitPrice: hangerPrice,
       totalPrice: hangerGrossPcs * hangerPrice,
     },
@@ -1473,7 +1655,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
       wastePercent: waste,
       grossQty: anchorGrossPcs,
       packSize: anchorPreset.packSize,
-      packsRequired: Math.ceil(anchorGrossPcs / anchorPreset.packSize),
+      packsRequired: Math.ceil(anchorGrossPcs / Math.max(1, anchorPreset.packSize)),
       unitPrice: anchorPrice,
       totalPrice: anchorGrossPcs * anchorPrice,
     },
@@ -1481,9 +1663,13 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
 
   if (extraDropPerimeterM > 0.05) {
     const velettaGross = extraDropPerimeterM * wasteMult;
-    const velettaPrice = room.priceOverrides['AK-VELETTA'] ?? DEFAULT_BASE_PRICES['AK-VELETTA'] ?? 16.5;
+    const velettaPrice =
+      room.priceOverrides['AS-VELETTA'] ??
+      room.priceOverrides['AK-VELETTA'] ??
+      DEFAULT_BASE_PRICES['AS-VELETTA'] ??
+      16.5;
     bom.push({
-      sku: 'AK-VELETTA',
+      sku: 'AS-VELETTA',
       category: 'Accessori',
       description: 'Fascia / Veletta verticale di chiusura salto quota abbassi (profili + lastra)',
       unit: 'ml',
@@ -1499,9 +1685,9 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
 
   if (room.stabilityBracingEnabled && braceNetPcs > 0) {
     bom.push({
-      sku: 'AK-RINF-45',
+      sku: 'NAMCSU12010',
       category: 'Accessori',
-      description: `Kit Rinforzo Laterale di Stabilità a 45° Akifix (Plenum max ${maxZonePlenumMm} mm)`,
+      description: `Kit Controventatura Rigida Nonius a 45° Akifix (Plenum max ${maxZonePlenumMm} mm)`,
       unit: 'kit',
       netQty: braceNetPcs,
       wastePercent: 0,
@@ -1516,11 +1702,14 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
   if (independentFixtureCount > 0) {
     const indGrossPcs = Math.ceil(independentFixtureCount * wasteMult);
     const indPrice =
-      room.priceOverrides['AK-SOSP-IND'] ?? DEFAULT_BASE_PRICES['AK-SOSP-IND'] ?? 5.8;
+      room.priceOverrides['NAMCSU38001XSPK'] ??
+      room.priceOverrides['AK-SOSP-IND'] ??
+      DEFAULT_BASE_PRICES['NAMCSU38001XSPK'] ??
+      5.8;
     bom.push({
-      sku: 'AK-SOSP-IND',
+      sku: 'NAMCSU38001XSPK',
       category: 'Sospensioni',
-      description: 'Kit Sospensione Indipendente a Solaio per corpi pesanti (coppia cavetti acciaio + fissaggi)',
+      description: 'Kit Sospensione Indipendente a Solaio Akifix con molla Deltatone + pendino + tassello',
       unit: 'kit',
       netQty: independentFixtureCount,
       wastePercent: waste,
@@ -1552,7 +1741,7 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     hangersCount: hangers.length,
     passoPendiniMm: hangerStep,
     lunghezzaBarraPrimariaMm: profile.mainLengthMm,
-    lunghezzaBarraAngolareMm: 3000,
+    lunghezzaBarraAngolareMm: wallAnglePreset.lengthMm,
     scartoPercent: waste,
   });
 
@@ -1594,6 +1783,11 @@ export function calculateRoomStructural(room: RoomConfig): StructuralResult {
     avgHangerLoadKg,
     maxHangerLoadKg,
     hangerCapacityKg,
+    resolvedPanel: panelPreset,
+    resolvedProfile: profile,
+    resolvedHanger: hangerPreset,
+    resolvedAnchor: anchorPreset,
+    resolvedWallAngle: wallAnglePreset,
     checks,
     overallStatus,
     bom,

@@ -20,6 +20,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
+import { ArticlesCatalogView } from './components/ArticlesCatalogView';
 import { BomView } from './components/BomView';
 import { BrandLogo3D } from './components/BrandLogo3D';
 import { CadPlanCanvas } from './components/CadPlanCanvas';
@@ -34,7 +35,7 @@ import { VerticalSectionSvg } from './components/VerticalSectionSvg';
 import { ProjectsProvider, useProjects } from './store/projectsStore';
 import { FixtureType, RoomObstacle, WallOpening } from './types/ceiling';
 
-type ActiveTab = 'layout' | 'structural' | 'bom' | 'report';
+type ActiveTab = 'layout' | 'structural' | 'bom' | 'report' | 'articles';
 type SpatialMode = '2d' | '3d' | 'section' | 'split';
 
 const WorkspaceContent: React.FC = () => {
@@ -44,6 +45,13 @@ const WorkspaceContent: React.FC = () => {
     roomResult,
     projectRoomResults,
     companyProfile,
+    articlesCatalog,
+    upsertCatalogArticle,
+    deleteCatalogArticle,
+    clearCatalogArticles,
+    importAkifixCeilingCatalog,
+    importArticlesCatalogJson,
+    exportArticlesCatalogJson,
     updateCompanyProfile,
     saveRoomPricesToGlobalList,
     applyGlobalPricesToActiveRoom,
@@ -218,6 +226,7 @@ const WorkspaceContent: React.FC = () => {
     { id: 'structural', label: 'Carichi e Tenuta' },
     { id: 'bom', label: 'Computo e Costi' },
     { id: 'report', label: 'Scheda Stampa' },
+    { id: 'articles', label: 'Articoli' },
   ];
 
   const canPrint = Boolean(activeProject && activeRoom && roomResult);
@@ -367,8 +376,18 @@ const WorkspaceContent: React.FC = () => {
           onRequestNewProject={() => setProjectModalMode('create')}
         />
 
-        <main className="flex-1 min-w-0 p-2 lg:p-3 space-y-2.5 overflow-y-auto">
-          {!activeProject ? (
+        <main className="flex-1 min-w-0 p-2 lg:p-3 space-y-2.5 overflow-x-clip">
+          {activeTab === 'articles' ? (
+            <ArticlesCatalogView
+              catalog={articlesCatalog}
+              onUpsertArticle={upsertCatalogArticle}
+              onDeleteArticle={deleteCatalogArticle}
+              onClearArticles={clearCatalogArticles}
+              onImportAkifixCeiling={importAkifixCeilingCatalog}
+              onImportJson={importArticlesCatalogJson}
+              onExportJson={exportArticlesCatalogJson}
+            />
+          ) : !activeProject ? (
             <div className="bg-white border border-slate-200 rounded-lg p-8 text-center max-w-xl mx-auto mt-10">
               <h1 className="text-base font-semibold text-slate-900">Nessuna commessa attiva</h1>
               <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
@@ -583,10 +602,12 @@ const WorkspaceContent: React.FC = () => {
                       {/* Main Config + 2D/3D Workspace */}
                       <div className="flex flex-col xl:flex-row gap-3 items-start">
                         {!cadExpanded && (
-                          <div className="w-full xl:w-[310px] shrink-0">
+                          <div className="w-full xl:w-[326px] shrink-0 xl:sticky xl:top-[4.25rem] xl:self-start">
                             <RoomConfigPanel
                               room={activeRoom}
                               result={roomResult}
+                              catalog={articlesCatalog}
+                              onOpenArticles={() => setActiveTab('articles')}
                               onChange={updateActiveRoom}
                               onApplyAutoFraming={applyAutoFramingToActiveRoom}
                               selectedObstacleId={selectedObstacleId}
@@ -768,35 +789,57 @@ const WorkspaceContent: React.FC = () => {
 
                             {alertChecks.length > 0 && (
                               <ul className="space-y-1 text-xs">
-                                {alertChecks.map((chk) => (
-                                  <li key={chk.id} className="flex flex-wrap items-baseline gap-1.5">
-                                    <span
-                                      className={`font-semibold ${
-                                        chk.status === 'fail' ? 'text-red-700' : 'text-amber-800'
-                                      }`}
-                                    >
-                                      Attenzione — {chk.title}:
-                                    </span>
-                                    <span>
-                                      {chk.demandLabel} ({chk.demandValue.toFixed(1)} {chk.unit}) / limite{' '}
-                                      {chk.capacityValue.toFixed(1)} {chk.unit}.
-                                    </span>
-                                  </li>
-                                ))}
+                                {alertChecks.map((chk) => {
+                                  const badgeMeta =
+                                    chk.id === 'load-profile'
+                                      ? { color: 'bg-red-600', text: 'Rosso in 2D/3D' }
+                                      : chk.id === 'load-cross'
+                                      ? { color: 'bg-orange-600', text: 'Arancione in 2D/3D' }
+                                      : chk.id === 'deflection'
+                                      ? { color: 'bg-violet-600', text: 'Viola in 2D/3D' }
+                                      : chk.id === 'hanger-load'
+                                      ? { color: 'bg-fuchsia-600', text: 'Fucsia in 2D/3D' }
+                                      : { color: 'bg-red-600', text: 'Evidenziato' };
+                                  return (
+                                    <li key={chk.id} className="flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold text-white shrink-0 ${badgeMeta.color}`}
+                                      >
+                                        {badgeMeta.text}
+                                      </span>
+                                      <span
+                                        className={`font-semibold ${
+                                          chk.status === 'fail' ? 'text-red-700' : 'text-amber-800'
+                                        }`}
+                                      >
+                                        Attenzione — {chk.title}:
+                                      </span>
+                                      <span>
+                                        {chk.demandLabel} ({chk.demandValue.toFixed(1)} {chk.unit}) / limite{' '}
+                                        {chk.capacityValue.toFixed(1)} {chk.unit}.
+                                      </span>
+                                    </li>
+                                  );
+                                })}
                               </ul>
                             )}
 
                             {roomResult.criticalCutCount > 0 && (
-                              <div className="text-xs">
-                                <strong className="font-semibold">Attenzione posa:</strong> rilevati{' '}
-                                <strong className="font-mono tabular-nums">
-                                  {roomResult.criticalCutCount}
-                                </strong>{' '}
-                                pannelli perimetrali con larghezza inferiore a 150 mm (minimo{' '}
-                                <strong className="font-mono tabular-nums">
-                                  {Math.round(roomResult.minCutDimMm)} mm
-                                </strong>
-                                ).
+                              <div className="text-xs flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold text-white bg-amber-600 shrink-0">
+                                  Ambra in 2D/3D
+                                </span>
+                                <span>
+                                  <strong className="font-semibold">Attenzione posa:</strong> rilevati{' '}
+                                  <strong className="font-mono tabular-nums">
+                                    {roomResult.criticalCutCount}
+                                  </strong>{' '}
+                                  pannelli perimetrali con larghezza inferiore a 150 mm (minimo{' '}
+                                  <strong className="font-mono tabular-nums">
+                                    {Math.round(roomResult.minCutDimMm)} mm
+                                  </strong>
+                                  ).
+                                </span>
                               </div>
                             )}
 

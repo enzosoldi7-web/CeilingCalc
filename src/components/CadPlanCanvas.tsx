@@ -24,7 +24,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { FIXTURE_CATALOG, PROFILE_PRESETS } from '../engine/catalog';
+import { FIXTURE_CATALOG } from '../engine/catalog';
 import { generateRoomDxf } from '../engine/dxfExport';
 import { getCurvedWallOutline } from '../engine/obstacleGeometry';
 import {
@@ -2604,6 +2604,23 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
     return <g>{elems}</g>;
   };
 
+  const loadProfileCheck = result.checks.find((c) => c.id === 'load-profile');
+  const loadCrossCheck = result.checks.find((c) => c.id === 'load-cross');
+  const deflectionCheck = result.checks.find((c) => c.id === 'deflection');
+  const hangerLoadCheck = result.checks.find((c) => c.id === 'hanger-load');
+
+  const isMainRunnerOverloaded = Boolean(loadProfileCheck && loadProfileCheck.status !== 'ok');
+  const isCrossTeeOverloaded = Boolean(loadCrossCheck && loadCrossCheck.status !== 'ok');
+  const isDeflectionOverloaded = Boolean(deflectionCheck && deflectionCheck.status !== 'ok');
+  const isHangerOverloaded = Boolean(hangerLoadCheck && hangerLoadCheck.status !== 'ok');
+  const hasCriticalCuts = result.criticalCutCount > 0;
+  const hasAnyAlert2D =
+    isMainRunnerOverloaded ||
+    isCrossTeeOverloaded ||
+    isDeflectionOverloaded ||
+    isHangerOverloaded ||
+    hasCriticalCuts;
+
   return (
     <div
       ref={cadContainerRef}
@@ -3126,6 +3143,54 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                   </span>
                 );
               }
+              if (hasAnyAlert2D) {
+                const activeTags: Array<{ label: string; dot: string; text: string }> = [];
+                if (isMainRunnerOverloaded && loadProfileCheck) {
+                  activeTags.push({
+                    label: `Portanti in rosso (${loadProfileCheck.demandValue.toFixed(1)}/${loadProfileCheck.capacityValue.toFixed(1)} kg/m²)`,
+                    dot: 'bg-red-600',
+                    text: 'text-red-700',
+                  });
+                }
+                if (isCrossTeeOverloaded && loadCrossCheck) {
+                  activeTags.push({
+                    label: `Traversini 1200 in arancione (${loadCrossCheck.demandValue.toFixed(1)}/${loadCrossCheck.capacityValue.toFixed(1)} kg)`,
+                    dot: 'bg-orange-600',
+                    text: 'text-orange-700',
+                  });
+                }
+                if (isDeflectionOverloaded && deflectionCheck) {
+                  activeTags.push({
+                    label: `Freccia tra pendini in viola (${deflectionCheck.demandValue.toFixed(2)}/${deflectionCheck.capacityValue.toFixed(2)} mm)`,
+                    dot: 'bg-violet-600',
+                    text: 'text-violet-700',
+                  });
+                }
+                if (isHangerOverloaded && hangerLoadCheck) {
+                  activeTags.push({
+                    label: `Pendini/Tasselli in fucsia (${hangerLoadCheck.demandValue.toFixed(1)}/${hangerLoadCheck.capacityValue.toFixed(1)} kg)`,
+                    dot: 'bg-fuchsia-600',
+                    text: 'text-fuchsia-700',
+                  });
+                }
+                if (hasCriticalCuts) {
+                  activeTags.push({
+                    label: `Tagli <150 mm in ambra (${result.criticalCutCount} pz)`,
+                    dot: 'bg-amber-600',
+                    text: 'text-amber-800',
+                  });
+                }
+                return (
+                  <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 font-semibold">
+                    {activeTags.map((t, i) => (
+                      <span key={i} className={`inline-flex items-center gap-1 ${t.text}`}>
+                        <span className={`w-2.5 h-2.5 rounded-full ${t.dot} inline-block shrink-0`} aria-hidden="true" />
+                        <span>{t.label}</span>
+                      </span>
+                    ))}
+                  </span>
+                );
+              }
               return (
                 <span>
                   Trascina vertici/muri per sagomare · Disegna Muro per tramezzi · Canc per eliminare · Sfrido:{' '}
@@ -3237,20 +3302,24 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
 
           {/* Tiles Layer clipped cleanly to exact room polygon (including curved external walls) */}
           <g clipPath={`url(#${roomClipId})`}>
-          {showTiles &&
+          {(showTiles || hasCriticalCuts) &&
             !wallDraft &&
             result.cells.map((cell) => {
               const isFull = cell.status === 'full';
               const isCriticalCut = !isFull && cell.minCutDimMm < 150;
+              if (!showTiles && !isCriticalCut) return null;
               const isHovered = hoveredCellId === cell.id;
               const fixture = cell.fixture ? FIXTURE_CATALOG[cell.fixture] : null;
+              const isFixtureLoadingCross = Boolean(
+                isCrossTeeOverloaded && fixture && !cell.independentSuspension
+              );
 
               let fill = cell.isDroppedZone ? '#F0F9FF' : '#F8FAFC';
               if (!isFull) {
-                fill = isCriticalCut ? '#FEF3C7' : cell.isDroppedZone ? '#E0F2FE' : '#EFF6FF';
+                fill = isCriticalCut ? '#FDE68A' : cell.isDroppedZone ? '#E0F2FE' : '#EFF6FF';
               }
               if (fixture) {
-                fill = `${fixture.color}18`;
+                fill = isFixtureLoadingCross ? '#FFEDD5' : `${fixture.color}18`;
               }
               if (isHovered && isFull && !printMode && activeTool !== 'select') {
                 fill = activeTool === 'delete-obj' && fixture ? '#FEE2E2' : '#DBEAFE';
@@ -3269,28 +3338,56 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
                   }
                 >
                   {cell.clipRects.map((cr, idx) => (
-                    <rect
-                      key={idx}
-                      x={cr.x}
-                      y={cr.y}
-                      width={cr.w}
-                      height={cr.h}
-                      fill={fill}
-                      stroke="#CBD5E1"
-                      strokeWidth={6}
-                    />
+                    <g key={idx}>
+                      <rect
+                        x={cr.x}
+                        y={cr.y}
+                        width={cr.w}
+                        height={cr.h}
+                        fill={fill}
+                        stroke={isCriticalCut ? '#D97706' : '#CBD5E1'}
+                        strokeWidth={isCriticalCut ? 18 : 6}
+                      />
+                      {isCriticalCut && idx === 0 && cr.w >= 90 && cr.h >= 90 && (
+                        <text
+                          x={cr.x + cr.w / 2}
+                          y={cr.y + cr.h / 2 + 24}
+                          textAnchor="middle"
+                          fontSize={Math.min(72, Math.max(42, Math.min(cr.w, cr.h) * 0.45))}
+                          fontWeight={700}
+                          fontFamily="JetBrains Mono, monospace"
+                          fill="#92400E"
+                          className="pointer-events-none"
+                        >
+                          {Math.round(cell.minCutDimMm)}
+                        </text>
+                      )}
+                    </g>
                   ))}
 
                   {fixture && (
                     <g>
+                      {isFixtureLoadingCross && (
+                        <rect
+                          x={cell.xMm + 32}
+                          y={cell.yMm + 32}
+                          width={536}
+                          height={536}
+                          fill="none"
+                          stroke="#EA580C"
+                          strokeWidth={24}
+                          strokeDasharray="44 24"
+                          rx={18}
+                        />
+                      )}
                       <rect
                         x={cell.xMm + 65}
                         y={cell.yMm + 65}
                         width={470}
                         height={470}
                         fill="#FFFFFF"
-                        stroke={fixture.color}
-                        strokeWidth={18}
+                        stroke={isFixtureLoadingCross ? '#EA580C' : fixture.color}
+                        strokeWidth={isFixtureLoadingCross ? 24 : 18}
                         rx={12}
                       />
                       <line
@@ -3353,43 +3450,214 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           </g>
 
           {/* Framing Grid Layer */}
-          {showGrid && !wallDraft && (
-            <g className="pointer-events-none">
-              {result.crossTees600.map((s, idx) => (
-                <line
-                  key={`c6-${idx}`}
-                  x1={s.x1}
-                  y1={s.y1}
-                  x2={s.x2}
-                  y2={s.y2}
-                  stroke="#94A3B8"
-                  strokeWidth={10}
-                />
-              ))}
-              {result.crossTees1200.map((s, idx) => (
-                <line
-                  key={`c12-${idx}`}
-                  x1={s.x1}
-                  y1={s.y1}
-                  x2={s.x2}
-                  y2={s.y2}
-                  stroke="#475569"
-                  strokeWidth={15}
-                />
-              ))}
-              {result.mainRunners.map((s, idx) => (
-                <line
-                  key={`mr-${idx}`}
-                  x1={s.x1}
-                  y1={s.y1}
-                  x2={s.x2}
-                  y2={s.y2}
-                  stroke="#1D4ED8"
-                  strokeWidth={26}
-                />
-              ))}
-            </g>
-          )}
+          {(showGrid || isMainRunnerOverloaded || isCrossTeeOverloaded || isDeflectionOverloaded) &&
+            !wallDraft && (
+              <g className="pointer-events-none">
+                {showGrid &&
+                  result.crossTees600.map((s, idx) => (
+                    <line
+                      key={`c6-${idx}`}
+                      x1={s.x1}
+                      y1={s.y1}
+                      x2={s.x2}
+                      y2={s.y2}
+                      stroke="#94A3B8"
+                      strokeWidth={10}
+                    />
+                  ))}
+                {(showGrid || isCrossTeeOverloaded) &&
+                  (() => {
+                    const longCrossIdx = result.crossTees1200
+                      .map((s, idx) => ({ s, idx }))
+                      .filter(({ s }) => s.lengthMm >= 900);
+                    const badgeStep = Math.max(1, Math.ceil(longCrossIdx.length / 3));
+                    const badgeSet = new Set(
+                      longCrossIdx
+                        .filter((_, i) => i % badgeStep === 0)
+                        .slice(0, 3)
+                        .map((x) => x.idx)
+                    );
+                    return result.crossTees1200.map((s, idx) => {
+                      const mx = (s.x1 + s.x2) / 2;
+                      const my = (s.y1 + s.y2) / 2;
+                      const isVertical = Math.abs(s.x1 - s.x2) < 1;
+                      const showCrossCallout = isCrossTeeOverloaded && badgeSet.has(idx);
+                      return (
+                        <g key={`c12-${idx}`}>
+                          {isCrossTeeOverloaded && (
+                            <line
+                              x1={s.x1}
+                              y1={s.y1}
+                              x2={s.x2}
+                              y2={s.y2}
+                              stroke="#F97316"
+                              strokeOpacity={0.28}
+                              strokeWidth={58}
+                              strokeLinecap="round"
+                            />
+                          )}
+                          <line
+                            x1={s.x1}
+                            y1={s.y1}
+                            x2={s.x2}
+                            y2={s.y2}
+                            stroke={isCrossTeeOverloaded ? '#EA580C' : '#475569'}
+                            strokeWidth={isCrossTeeOverloaded ? 24 : 15}
+                            strokeLinecap={isCrossTeeOverloaded ? 'round' : 'butt'}
+                          />
+                          {showCrossCallout && (
+                            <g transform={isVertical ? `rotate(-90 ${mx} ${my})` : undefined}>
+                              <rect
+                                x={mx - 170}
+                                y={my - 36}
+                                width={340}
+                                height={72}
+                                rx={14}
+                                fill="#EA580C"
+                                stroke="#FFFFFF"
+                                strokeWidth={8}
+                              />
+                              <text
+                                x={mx}
+                                y={my + 16}
+                                textAnchor="middle"
+                                fontSize={46}
+                                fontWeight={700}
+                                fontFamily="JetBrains Mono, monospace"
+                                fill="#FFFFFF"
+                              >
+                                TRAV. !
+                              </text>
+                            </g>
+                          )}
+                        </g>
+                      );
+                    });
+                  })()}
+                {(showGrid || isMainRunnerOverloaded || isDeflectionOverloaded) &&
+                  result.mainRunners.map((s, idx) => {
+                    const mx = (s.x1 + s.x2) / 2;
+                    const my = (s.y1 + s.y2) / 2;
+                    const isVertical = Math.abs(s.x1 - s.x2) < 1;
+                    const showPortanteCallout = isMainRunnerOverloaded && s.lengthMm >= 1000;
+                    const showDeflectCallout =
+                      isDeflectionOverloaded && s.lengthMm >= 1200 && idx % 2 === 0;
+                    const deflShift = isMainRunnerOverloaded ? 480 : 0;
+                    const dmx = isVertical ? mx : Math.min(s.x2 - 220, mx + deflShift);
+                    const dmy = isVertical ? Math.min(s.y2 - 220, my + deflShift) : my;
+
+                    return (
+                      <g key={`mr-${idx}`}>
+                        {isMainRunnerOverloaded && (
+                          <line
+                            x1={s.x1}
+                            y1={s.y1}
+                            x2={s.x2}
+                            y2={s.y2}
+                            stroke="#EF4444"
+                            strokeOpacity={0.28}
+                            strokeWidth={84}
+                            strokeLinecap="round"
+                          />
+                        )}
+                        {isDeflectionOverloaded && !isMainRunnerOverloaded && (
+                          <line
+                            x1={s.x1}
+                            y1={s.y1}
+                            x2={s.x2}
+                            y2={s.y2}
+                            stroke="#8B5CF6"
+                            strokeOpacity={0.28}
+                            strokeWidth={76}
+                            strokeLinecap="round"
+                          />
+                        )}
+                        <line
+                          x1={s.x1}
+                          y1={s.y1}
+                          x2={s.x2}
+                          y2={s.y2}
+                          stroke={
+                            isMainRunnerOverloaded
+                              ? '#DC2626'
+                              : isDeflectionOverloaded
+                              ? '#7C3AED'
+                              : '#1D4ED8'
+                          }
+                          strokeWidth={
+                            isMainRunnerOverloaded ? 36 : isDeflectionOverloaded ? 32 : 26
+                          }
+                          strokeLinecap={
+                            isMainRunnerOverloaded || isDeflectionOverloaded ? 'round' : 'butt'
+                          }
+                        />
+                        {isDeflectionOverloaded && isMainRunnerOverloaded && (
+                          <line
+                            x1={s.x1}
+                            y1={s.y1}
+                            x2={s.x2}
+                            y2={s.y2}
+                            stroke="#7C3AED"
+                            strokeWidth={22}
+                            strokeDasharray="115 70"
+                            strokeLinecap="round"
+                          />
+                        )}
+                        {showPortanteCallout && (
+                          <g transform={isVertical ? `rotate(-90 ${mx} ${my})` : undefined}>
+                            <rect
+                              x={mx - 205}
+                              y={my - 43}
+                              width={410}
+                              height={86}
+                              rx={18}
+                              fill="#DC2626"
+                              stroke="#FFFFFF"
+                              strokeWidth={10}
+                            />
+                            <text
+                              x={mx}
+                              y={my + 19}
+                              textAnchor="middle"
+                              fontSize={54}
+                              fontWeight={700}
+                              fontFamily="JetBrains Mono, monospace"
+                              fill="#FFFFFF"
+                            >
+                              PORTANTE !
+                            </text>
+                          </g>
+                        )}
+                        {showDeflectCallout && (
+                          <g transform={isVertical ? `rotate(-90 ${dmx} ${dmy})` : undefined}>
+                            <rect
+                              x={dmx - 190}
+                              y={dmy - 38}
+                              width={380}
+                              height={76}
+                              rx={16}
+                              fill="#7C3AED"
+                              stroke="#FFFFFF"
+                              strokeWidth={9}
+                            />
+                            <text
+                              x={dmx}
+                              y={dmy + 17}
+                              textAnchor="middle"
+                              fontSize={50}
+                              fontWeight={700}
+                              fontFamily="JetBrains Mono, monospace"
+                              fill="#FFFFFF"
+                            >
+                              FRECCIA !
+                            </text>
+                          </g>
+                        )}
+                      </g>
+                    );
+                  })}
+              </g>
+            )}
 
           {/* Obstacles & Drops Layer */}
           {showObstacles && obstacles.map((obs) => renderObstacle(obs))}
@@ -3658,14 +3926,65 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
           })}
 
           {/* Hangers Layer */}
-          {showHangers && !wallDraft && (
+          {(showHangers || isHangerOverloaded) && !wallDraft && (
             <g className="pointer-events-none">
-              {result.hangers.map((pt, idx) => (
-                <g key={`h-${idx}`}>
-                  <circle cx={pt.x} cy={pt.y} r={55} fill="#FFFFFF" stroke="#0F172A" strokeWidth={16} />
-                  <circle cx={pt.x} cy={pt.y} r={20} fill="#0F172A" />
-                </g>
-              ))}
+              {result.hangers.map((pt, idx) => {
+                const showBadge =
+                  isHangerOverloaded &&
+                  (idx === 0 || idx === Math.floor(result.hangers.length / 2));
+                return (
+                  <g key={`h-${idx}`}>
+                    {isHangerOverloaded && (
+                      <circle
+                        cx={pt.x}
+                        cy={pt.y}
+                        r={105}
+                        fill="#E879F9"
+                        fillOpacity={0.34}
+                      />
+                    )}
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={isHangerOverloaded ? 68 : 55}
+                      fill={isHangerOverloaded ? '#FAE8FF' : '#FFFFFF'}
+                      stroke={isHangerOverloaded ? '#C026D3' : '#0F172A'}
+                      strokeWidth={isHangerOverloaded ? 22 : 16}
+                    />
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={isHangerOverloaded ? 28 : 20}
+                      fill={isHangerOverloaded ? '#A21CAF' : '#0F172A'}
+                    />
+                    {showBadge && (
+                      <g>
+                        <rect
+                          x={pt.x + 74}
+                          y={pt.y - 34}
+                          width={340}
+                          height={68}
+                          rx={14}
+                          fill="#C026D3"
+                          stroke="#FFFFFF"
+                          strokeWidth={8}
+                        />
+                        <text
+                          x={pt.x + 244}
+                          y={pt.y + 15}
+                          textAnchor="middle"
+                          fontSize={44}
+                          fontWeight={700}
+                          fontFamily="JetBrains Mono, monospace"
+                          fill="#FFFFFF"
+                        >
+                          PENDINO !
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
             </g>
           )}
 
@@ -3915,20 +4234,73 @@ export const CadPlanCanvas: React.FC<CadPlanCanvasProps> = ({
       {/* Technical Legend Footer */}
       <div className="border-t border-slate-200 bg-slate-50/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
         <div className="flex flex-wrap items-center gap-4">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-1 bg-blue-700 inline-block" aria-hidden="true" />
-            <span>
-              Portante {PROFILE_PRESETS[room.profileSystemId]?.seriesLabel || room.profileSystemId} (3600 mm)
+          {isMainRunnerOverloaded && loadProfileCheck ? (
+            <span className="inline-flex items-center gap-1.5 text-red-700 font-semibold">
+              <span className="w-4 h-1.5 bg-red-600 ring-2 ring-red-200 inline-block rounded-xs" aria-hidden="true" />
+              <span>
+                Portante sovraccarica ({result.mainRunners.length}):{' '}
+                {result.resolvedProfile?.seriesLabel || room.profileSystemId} (
+                {loadProfileCheck.demandValue.toFixed(1)} / max {loadProfileCheck.capacityValue.toFixed(1)} kg/m²)
+              </span>
             </span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-4 h-0.5 bg-slate-600 inline-block" aria-hidden="true" />
-            <span>Traversini 1200/600</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full border-2 border-slate-900 bg-white inline-block" aria-hidden="true" />
-            <span>Pendino ({result.hangers.length})</span>
-          </span>
+          ) : isDeflectionOverloaded && deflectionCheck ? (
+            <span className="inline-flex items-center gap-1.5 text-violet-700 font-semibold">
+              <span className="w-4 h-1.5 bg-violet-600 ring-2 ring-violet-200 inline-block rounded-xs" aria-hidden="true" />
+              <span>
+                Freccia portanti ({deflectionCheck.demandValue.toFixed(2)} / max{' '}
+                {deflectionCheck.capacityValue.toFixed(2)} mm)
+              </span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-4 h-1 bg-blue-700 inline-block" aria-hidden="true" />
+              <span>
+                Portante {result.resolvedProfile?.seriesLabel || room.profileSystemId} ({result.resolvedProfile?.mainLengthMm || 3600} mm)
+              </span>
+            </span>
+          )}
+          {isDeflectionOverloaded && isMainRunnerOverloaded && deflectionCheck && (
+            <span className="inline-flex items-center gap-1.5 text-violet-700 font-semibold">
+              <span className="w-4 h-1 bg-violet-600 inline-block" aria-hidden="true" />
+              <span>
+                Freccia ({deflectionCheck.demandValue.toFixed(2)} / {deflectionCheck.capacityValue.toFixed(2)} mm)
+              </span>
+            </span>
+          )}
+          {isCrossTeeOverloaded && loadCrossCheck ? (
+            <span className="inline-flex items-center gap-1.5 text-orange-700 font-semibold">
+              <span className="w-4 h-1.5 bg-orange-600 ring-2 ring-orange-200 inline-block rounded-xs" aria-hidden="true" />
+              <span>
+                Traversini 1200 ({loadCrossCheck.demandValue.toFixed(1)} / max{' '}
+                {loadCrossCheck.capacityValue.toFixed(1)} kg)
+              </span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-4 h-0.5 bg-slate-600 inline-block" aria-hidden="true" />
+              <span>Traversini 1200/600</span>
+            </span>
+          )}
+          {isHangerOverloaded && hangerLoadCheck ? (
+            <span className="inline-flex items-center gap-1.5 text-fuchsia-700 font-semibold">
+              <span className="w-2.5 h-2.5 rounded-full border-2 border-fuchsia-700 bg-fuchsia-100 inline-block" aria-hidden="true" />
+              <span>
+                Pendino ({result.hangers.length} · {hangerLoadCheck.demandValue.toFixed(1)} / max{' '}
+                {hangerLoadCheck.capacityValue.toFixed(1)} kg)
+              </span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full border-2 border-slate-900 bg-white inline-block" aria-hidden="true" />
+              <span>Pendino ({result.hangers.length})</span>
+            </span>
+          )}
+          {hasCriticalCuts && (
+            <span className="inline-flex items-center gap-1.5 text-amber-800 font-semibold">
+              <span className="w-2.5 h-2.5 bg-amber-300 border border-amber-600 inline-block" aria-hidden="true" />
+              <span>Tagli &lt;150 mm ({result.criticalCutCount})</span>
+            </span>
+          )}
           {obstacles.length > 0 && (
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 bg-slate-700 inline-block" aria-hidden="true" />

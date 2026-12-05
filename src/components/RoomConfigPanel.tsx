@@ -1,12 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, Plus, Sparkles, Trash2 } from 'lucide-react';
-import {
-  ANCHOR_PRESETS,
-  FIXTURE_CATALOG,
-  HANGER_PRESETS,
-  PANEL_PRESETS,
-  PROFILE_PRESETS,
-} from '../engine/catalog';
+import { FIXTURE_CATALOG } from '../engine/catalog';
+import { getPanelProfileCompatibilityWarning } from '../engine/structuralEngine';
 import {
   buildRoomGeometry,
   ensureClockwiseVertices,
@@ -15,6 +10,7 @@ import {
 } from '../engine/roomGeometry';
 import {
   AbbassoMode,
+  ArticlesCatalog,
   CurvedWallsMap,
   CutCorner,
   GridAlignment,
@@ -23,7 +19,6 @@ import {
   ObstacleType,
   OuterWallSide,
   Point2D,
-  ProfileSystemId,
   RoomConfig,
   RoomObstacle,
   RoomShape,
@@ -35,6 +30,8 @@ import {
 interface RoomConfigPanelProps {
   room: RoomConfig;
   result: StructuralResult;
+  catalog: ArticlesCatalog;
+  onOpenArticles?: () => void;
   onChange: (patch: Partial<RoomConfig>) => void;
   onApplyAutoFraming: () => void;
   selectedObstacleId?: string | null;
@@ -108,6 +105,8 @@ const MmInput: React.FC<MmInputProps> = ({ value, min, max, step, onChangeValue 
 export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
   room,
   result,
+  catalog,
+  onOpenArticles,
   onChange,
   onApplyAutoFraming,
   selectedObstacleId,
@@ -389,7 +388,7 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
   const openings = room.openings || [];
 
   return (
-    <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
+    <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200 xl:max-h-[calc(100vh-7rem)] xl:overflow-y-auto overscroll-y-contain panel-scrollbar">
       {/* Room Identity & Geometry + Heights */}
       <div className="p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -1628,47 +1627,125 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
 
       {/* Pannelli, Profili & Sospensioni */}
       <div className="p-4 space-y-3">
-        <h3 className="text-sm font-semibold text-slate-900">Pannelli, Profili e Sospensioni</h3>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Tipologia Pannello 60×60</label>
-          <select
-            value={room.panelTypeId}
-            onChange={(e) => onChange({ panelTypeId: e.target.value })}
-            className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
-          >
-            {PANEL_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.weightKgM2.toFixed(1)} kg/m²)
-              </option>
-            ))}
-          </select>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900">Pannelli, Profili e Sospensioni</h3>
+          {onOpenArticles && (
+            <button
+              type="button"
+              onClick={onOpenArticles}
+              className="text-[11px] font-medium text-blue-700 hover:text-blue-900 underline whitespace-nowrap"
+            >
+              Gestisci Articoli
+            </button>
+          )}
         </div>
 
-        {room.panelTypeId === 'custom' && (
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Peso Proprio Pannello (kg/m²)</label>
-            {numInput(room.customPanelWeightKgM2, 0.5, 35, 0.5, (v) =>
-              onChange({ customPanelWeightKgM2: v })
-            )}
-          </div>
-        )}
+        <div
+          className={`px-2.5 py-1.5 rounded border text-[11px] flex items-center justify-between gap-2 ${
+            room.autoFraming
+              ? 'bg-blue-50/70 border-blue-200 text-blue-800'
+              : 'bg-slate-50 border-slate-200 text-slate-700'
+          }`}
+        >
+          <span>
+            {room.autoFraming
+              ? 'Orditura compatibile automatica attiva (modificabile sotto)'
+              : 'Orditura impostata manualmente'}
+          </span>
+          {!room.autoFraming && (
+            <button
+              type="button"
+              onClick={onApplyAutoFraming}
+              className="font-semibold text-blue-700 hover:text-blue-900 underline whitespace-nowrap"
+            >
+              Ripristina compatibile
+            </button>
+          )}
+        </div>
 
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1">
-            Sistema Orditura Akifix (barre 3600 mm)
+            Tipologia Pannello 60×60 ({catalog.panels.length})
           </label>
-          <select
-            value={room.profileSystemId}
-            onChange={(e) => onChange({ profileSystemId: e.target.value as ProfileSystemId })}
-            className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
-          >
-            {Object.values(PROFILE_PRESETS).map((pr) => (
-              <option key={pr.id} value={pr.id}>
-                {pr.name}
-              </option>
-            ))}
-          </select>
+          {catalog.panels.length === 0 ? (
+            <div className="px-2.5 py-2 text-xs bg-amber-50 border border-amber-200 rounded text-amber-800">
+              Nessun pannello presente in catalogo. Inserisci un pannello dal menu Articoli.
+            </div>
+          ) : (
+            <>
+              <select
+                value={catalog.panels.some((p) => p.id === room.panelTypeId) ? room.panelTypeId : result.resolvedPanel.id}
+                onChange={(e) => {
+                  const chosen = catalog.panels.find((p) => p.id === e.target.value);
+                  onChange({
+                    panelTypeId: e.target.value,
+                    customPanelWeightKgM2: chosen ? chosen.weightKgM2 : room.customPanelWeightKgM2,
+                  });
+                }}
+                className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+              >
+                {catalog.panels.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    [{p.sku}] {p.name} ({p.weightKgM2.toFixed(1)} kg/m²)
+                  </option>
+                ))}
+              </select>
+              <div className="mt-1 text-[11px] text-slate-500 font-mono">
+                {result.resolvedPanel.sku} · {result.resolvedPanel.edgeType || 'Lay-on'} · {result.resolvedPanel.thicknessMm} mm ·{' '}
+                {result.resolvedPanel.fireClass || '—'} · {result.resolvedPanel.humidityResistance || '—'}
+                {typeof result.resolvedPanel.acousticAlphaW === 'number'
+                  ? ` · αw ${result.resolvedPanel.acousticAlphaW.toFixed(2)}`
+                  : ''}{' '}
+                · {result.resolvedPanel.packTiles} pz/conf
+              </div>
+            </>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">
+            Sistema Orditura Akifix Ceiling ({catalog.profiles.length})
+          </label>
+          {catalog.profiles.length === 0 ? (
+            <div className="px-2.5 py-2 text-xs bg-amber-50 border border-amber-200 rounded text-amber-800">
+              Nessun profilo a T in catalogo. Inserisci una serie dal menu Articoli.
+            </div>
+          ) : (
+            <>
+              <select
+                value={
+                  catalog.profiles.some((pr) => pr.id === room.profileSystemId)
+                    ? room.profileSystemId
+                    : result.resolvedProfile.id
+                }
+                onChange={(e) => onChange({ profileSystemId: e.target.value, autoFraming: false })}
+                className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+              >
+                {catalog.profiles.map((pr) => (
+                  <option key={pr.id} value={pr.id}>
+                    {pr.name} (max {pr.maxLoadKgM2At1200} kg/m²)
+                  </option>
+                ))}
+              </select>
+              <div className="mt-1 text-[11px] text-slate-500 font-mono">
+                {result.resolvedProfile.mainSku} / {result.resolvedProfile.cross1200Sku} /{' '}
+                {result.resolvedProfile.cross600Sku} · Ala {result.resolvedProfile.faceWidthMm}×
+                {result.resolvedProfile.mainHeightMm} mm
+              </div>
+              {(() => {
+                const compatWarn = getPanelProfileCompatibilityWarning(
+                  result.resolvedPanel,
+                  result.resolvedProfile
+                );
+                if (!compatWarn) return null;
+                return (
+                  <div className="mt-1.5 px-2 py-1 text-[11px] bg-amber-50 border border-amber-200 rounded text-amber-900">
+                    {compatWarn}
+                  </div>
+                );
+              })()}
+            </>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -1704,58 +1781,104 @@ export const RoomConfigPanel: React.FC<RoomConfigPanelProps> = ({
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Tipo Pendino</label>
-            <select
-              value={room.hangerTypeId}
-              onChange={(e) =>
-                onChange({ hangerTypeId: e.target.value as RoomConfig['hangerTypeId'], autoFraming: false })
-              }
-              className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
-            >
-              {HANGER_PRESETS.map((h) => (
-                <option key={h.id} value={h.id}>
-                  {h.name}
-                </option>
-              ))}
-            </select>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Tipo Pendino ({catalog.hangers.length})
+            </label>
+            {catalog.hangers.length === 0 ? (
+              <div className="px-2 py-1.5 text-[11px] bg-amber-50 border border-amber-200 rounded text-amber-800">
+                Nessun pendino in catalogo
+              </div>
+            ) : (
+              <select
+                value={
+                  catalog.hangers.some((h) => h.id === room.hangerTypeId)
+                    ? room.hangerTypeId
+                    : result.resolvedHanger.id
+                }
+                onChange={(e) =>
+                  onChange({ hangerTypeId: e.target.value, autoFraming: false })
+                }
+                className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+              >
+                {catalog.hangers.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    [{h.sku}] {h.name} ({h.capacityKg} kg)
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Fissaggio a Solaio</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Fissaggio a Solaio ({catalog.anchors.length})
+            </label>
+            {catalog.anchors.length === 0 ? (
+              <div className="px-2 py-1.5 text-[11px] bg-amber-50 border border-amber-200 rounded text-amber-800">
+                Nessun tassello in catalogo
+              </div>
+            ) : (
+              <select
+                value={
+                  catalog.anchors.some((a) => a.id === room.anchorTypeId)
+                    ? room.anchorTypeId
+                    : result.resolvedAnchor.id
+                }
+                onChange={(e) => onChange({ anchorTypeId: e.target.value, autoFraming: false })}
+                className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+              >
+                {catalog.anchors.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    [{a.sku}] {a.name} ({a.capacityKg} kg)
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">
+            Cornice Perimetrale ({catalog.wallAngles.length})
+          </label>
+          {catalog.wallAngles.length === 0 ? (
+            <div className="px-2.5 py-1.5 text-xs bg-amber-50 border border-amber-200 rounded text-amber-800">
+              Nessun profilo perimetrale in catalogo.
+            </div>
+          ) : (
             <select
-              value={room.anchorTypeId}
-              onChange={(e) => onChange({ anchorTypeId: e.target.value as RoomConfig['anchorTypeId'] })}
-              className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+              value={
+                room.wallAngleId && catalog.wallAngles.some((w) => w.id === room.wallAngleId)
+                  ? room.wallAngleId
+                  : result.resolvedWallAngle.id
+              }
+              onChange={(e) => {
+                const chosen = catalog.wallAngles.find((w) => w.id === e.target.value);
+                onChange({
+                  wallAngleId: e.target.value,
+                  wallAngleWidthMm: chosen ? chosen.faceWidthMm : room.wallAngleWidthMm,
+                  autoFraming: false,
+                });
+              }}
+              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
             >
-              {ANCHOR_PRESETS.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
+              {catalog.wallAngles.map((w) => (
+                <option key={w.id} value={w.id}>
+                  [{w.sku}] {w.name} ({w.faceWidthMm}×{w.heightMm} mm · L {w.lengthMm})
                 </option>
               ))}
             </select>
-          </div>
+          )}
         </div>
       </div>
 
       {/* Carichi Extra e Sfrido */}
       <div className="p-4 space-y-3">
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2">
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">Isolante (kg/m²)</label>
             {numInput(room.additionalLoadKgM2, 0, 25, 0.5, (v) =>
               onChange({ additionalLoadKgM2: v })
             )}
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Ala Angolare</label>
-            <select
-              value={room.wallAngleWidthMm}
-              onChange={(e) => onChange({ wallAngleWidthMm: Number(e.target.value) })}
-              className="w-full px-2 py-1.5 text-sm font-mono bg-white border border-slate-200 rounded focus:outline-none focus:border-blue-600"
-            >
-              <option value={24}>24 mm</option>
-              <option value={30}>30 mm</option>
-              <option value={40}>40 mm</option>
-            </select>
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">Sfrido (%)</label>

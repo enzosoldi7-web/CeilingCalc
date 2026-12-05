@@ -1,5 +1,4 @@
 import React from 'react';
-import { PANEL_PRESETS, PROFILE_PRESETS } from '../engine/catalog';
 import { Project, RoomConfig, StructuralResult } from '../types/ceiling';
 import { StatusLabel } from './StatusLabel';
 
@@ -15,8 +14,8 @@ export const StructuralView: React.FC<StructuralViewProps> = ({
   result,
   onUpdateRoom,
 }) => {
-  const panelPreset = PANEL_PRESETS.find((p) => p.id === room.panelTypeId) || PANEL_PRESETS[0];
-  const profile = PROFILE_PRESETS[room.profileSystemId];
+  const panelPreset = result.resolvedPanel;
+  const profile = result.resolvedProfile;
 
   return (
     <div className="space-y-6">

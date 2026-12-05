@@ -4,9 +4,9 @@ export type RoomShape = 'rect' | 'L' | 'custom';
 export type CutCorner = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
 export type GridOrientation = 0 | 90;
 export type GridAlignment = 'centered' | 'centered-offset' | 'corner';
-export type ProfileSystemId = 'T24-38' | 'T24-32' | 'T15-38';
-export type HangerTypeId = 'molla-doppia' | 'nonius-rigido' | 'barra-m6';
-export type AnchorTypeId = 'tassello-acciaio' | 'tassello-nylon-cls' | 'morsetto-trave';
+export type ProfileSystemId = string;
+export type HangerTypeId = string;
+export type AnchorTypeId = string;
 export type FixtureType = 'plafoniera' | 'diffusore' | 'botola' | 'carico';
 export type ObstacleType = 'colonna' | 'scala' | 'muro' | 'rientranza' | 'soppalco' | 'abbasso';
 export type ObstacleShape = 'rect' | 'round';
@@ -99,6 +99,7 @@ export interface RoomConfig {
   profileSystemId: ProfileSystemId;
   hangerTypeId: HangerTypeId;
   anchorTypeId: AnchorTypeId;
+  wallAngleId?: string;
   hangerSpacingMm: number;
   mainRunnerSpacingMm: number;
   additionalLoadKgM2: number;
@@ -129,17 +130,27 @@ export interface Project {
 
 export interface PanelPreset {
   id: string;
+  sku: string;
   name: string;
+  catalogLine: string;
   material: string;
+  edgeType?: string;
   thicknessMm: number;
   weightKgM2: number;
   packTiles: number;
   unitPriceM2: number;
+  fireClass?: string;
+  humidityResistance?: string;
+  acousticAlphaW?: number;
+  cacDb?: number;
+  standardRef?: string;
+  notes?: string;
 }
 
 export interface ProfilePreset {
   id: ProfileSystemId;
   name: string;
+  catalogLine: string;
   seriesLabel: string;
   faceWidthMm: number;
   mainHeightMm: number;
@@ -150,30 +161,73 @@ export interface ProfilePreset {
   mainPackSize: number;
   cross1200PackSize: number;
   cross600PackSize: number;
+  mainUnitPrice: number;
+  cross1200UnitPrice: number;
+  cross600UnitPrice: number;
   ixMainMm4: number;
   ixCross1200Mm4: number;
   selfWeightKgM2: number;
   maxLoadKgM2At1200: number;
   maxCrossLoadKg: number;
+  fireClass?: string;
+  loadClass?: string;
+  notes?: string;
 }
 
 export interface HangerPreset {
   id: HangerTypeId;
   sku: string;
   name: string;
+  catalogLine: string;
   capacityKg: number;
+  wireDiameterMm?: number;
+  adjustmentRangeMm?: string;
   packSize: number;
   unitPrice: number;
+  standardRef?: string;
+  notes?: string;
 }
 
 export interface AnchorPreset {
   id: AnchorTypeId;
   sku: string;
   name: string;
+  catalogLine: string;
   capacityKg: number;
+  substrate?: string;
+  dimensionsLabel?: string;
   packSize: number;
   unitPrice: number;
+  standardRef?: string;
+  notes?: string;
 }
+
+export interface WallAnglePreset {
+  id: string;
+  sku: string;
+  name: string;
+  catalogLine: string;
+  faceWidthMm: number;
+  heightMm: number;
+  thicknessMm: number;
+  lengthMm: number;
+  colorName: string;
+  packSize: number;
+  unitPrice: number;
+  fireClass?: string;
+  standardRef?: string;
+  notes?: string;
+}
+
+export interface ArticlesCatalog {
+  panels: PanelPreset[];
+  profiles: ProfilePreset[];
+  hangers: HangerPreset[];
+  anchors: AnchorPreset[];
+  wallAngles: WallAnglePreset[];
+}
+
+export type ArticleCategory = 'pannello' | 'profilo' | 'sospensione' | 'fissaggio' | 'perimetrale';
 
 export interface FixtureMeta {
   type: FixtureType;
@@ -307,6 +361,11 @@ export interface StructuralResult {
   avgHangerLoadKg: number;
   maxHangerLoadKg: number;
   hangerCapacityKg: number;
+  resolvedPanel: PanelPreset;
+  resolvedProfile: ProfilePreset;
+  resolvedHanger: HangerPreset;
+  resolvedAnchor: AnchorPreset;
+  resolvedWallAngle: WallAnglePreset;
   checks: VerificationCheck[];
   overallStatus: CheckStatus;
   bom: BomItem[];

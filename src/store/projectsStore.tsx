@@ -1,9 +1,32 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  cloneArticlesCatalog,
+  DEFAULT_AKIFIX_CEILING_CATALOG,
+  migrateLegacyAnchorId,
+  migrateLegacyHangerId,
+  migrateLegacyPanelId,
+  migrateLegacyProfileId,
+  normalizeArticlesCatalog,
+} from '../engine/catalog';
 import { calculateRoomStructural, computeAutoFramingPatch } from '../engine/structuralEngine';
-import { CompanyProfile, PriceOverrides, Project, RoomConfig, StructuralResult } from '../types/ceiling';
+import {
+  AnchorPreset,
+  ArticleCategory,
+  ArticlesCatalog,
+  CompanyProfile,
+  HangerPreset,
+  PanelPreset,
+  PriceOverrides,
+  ProfilePreset,
+  Project,
+  RoomConfig,
+  StructuralResult,
+  WallAnglePreset,
+} from '../types/ceiling';
 
 const STORAGE_KEY = 'struttura60_projects_v3';
 const COMPANY_STORAGE_KEY = 'struttura60_company_v1';
+const CATALOG_STORAGE_KEY = 'struttura60_akifix_ceiling_catalog_v1';
 
 const DEFAULT_COMPANY_PROFILE: CompanyProfile = {
   companyName: '',
@@ -48,11 +71,12 @@ const DEFAULT_PROJECTS: Project[] = [
         autoFraming: true,
         orientation: 0,
         alignment: 'centered',
-        panelTypeId: 'fibra-acustica-20',
-        customPanelWeightKgM2: 5.4,
-        profileSystemId: 'T24-38',
-        hangerTypeId: 'nonius-rigido',
-        anchorTypeId: 'tassello-acciaio',
+        panelTypeId: 'st-13001-fissured',
+        customPanelWeightKgM2: 3.0,
+        profileSystemId: 'SL24',
+        hangerTypeId: 'namcsu-11001ns',
+        anchorTypeId: 'nf-21001',
+        wallAngleId: 'as-3000w',
         hangerSpacingMm: 1200,
         mainRunnerSpacingMm: 1200,
         additionalLoadKgM2: 1.5,
@@ -147,11 +171,12 @@ const DEFAULT_PROJECTS: Project[] = [
         autoFraming: true,
         orientation: 0,
         alignment: 'centered',
-        panelTypeId: 'fibra-min-15',
-        customPanelWeightKgM2: 3.8,
-        profileSystemId: 'T15-38',
-        hangerTypeId: 'molla-doppia',
-        anchorTypeId: 'tassello-acciaio',
+        panelTypeId: 'st-15102-sanded',
+        customPanelWeightKgM2: 3.7,
+        profileSystemId: 'SL15',
+        hangerTypeId: 'namcsu-14020',
+        anchorTypeId: 'nf-21001',
+        wallAngleId: 'as-3000w',
         hangerSpacingMm: 1200,
         mainRunnerSpacingMm: 1200,
         additionalLoadKgM2: 0.5,
@@ -199,11 +224,12 @@ const DEFAULT_PROJECTS: Project[] = [
         autoFraming: true,
         orientation: 0,
         alignment: 'centered',
-        panelTypeId: 'lana-roccia-20',
-        customPanelWeightKgM2: 4.2,
-        profileSystemId: 'T24-38',
-        hangerTypeId: 'nonius-rigido',
-        anchorTypeId: 'tassello-acciaio',
+        panelTypeId: 'st-13005-micro',
+        customPanelWeightKgM2: 3.2,
+        profileSystemId: 'SL24',
+        hangerTypeId: 'namcsu-11001ns',
+        anchorTypeId: 'nf-21001',
+        wallAngleId: 'as-3000w',
         hangerSpacingMm: 1200,
         mainRunnerSpacingMm: 1200,
         additionalLoadKgM2: 1.0,
@@ -276,6 +302,16 @@ interface ProjectsContextValue {
   roomResult: StructuralResult | null;
   projectRoomResults: Array<{ room: RoomConfig; result: StructuralResult }>;
   companyProfile: CompanyProfile;
+  articlesCatalog: ArticlesCatalog;
+  upsertCatalogArticle: (
+    category: ArticleCategory,
+    item: PanelPreset | ProfilePreset | HangerPreset | AnchorPreset | WallAnglePreset
+  ) => void;
+  deleteCatalogArticle: (category: ArticleCategory, id: string) => void;
+  clearCatalogArticles: (category?: ArticleCategory) => void;
+  importAkifixCeilingCatalog: () => void;
+  importArticlesCatalogJson: (raw: string) => { ok: boolean; count?: number; error?: string };
+  exportArticlesCatalogJson: () => string;
   updateCompanyProfile: (patch: Partial<CompanyProfile>) => void;
   saveRoomPricesToGlobalList: (prices: PriceOverrides) => void;
   applyGlobalPricesToActiveRoom: () => void;
@@ -336,6 +372,18 @@ function loadInitialCompanyProfile(): CompanyProfile {
   return DEFAULT_COMPANY_PROFILE;
 }
 
+function loadInitialArticlesCatalog(): ArticlesCatalog {
+  try {
+    const raw = localStorage.getItem(CATALOG_STORAGE_KEY);
+    if (raw) {
+      return normalizeArticlesCatalog(JSON.parse(raw));
+    }
+  } catch {
+    // Fallback
+  }
+  return cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG);
+}
+
 function normalizeRoom(r: Partial<RoomConfig>): RoomConfig {
   const roomHeightMm = r.roomHeightMm || 3200;
   const ceilingHeightMm = Math.min(roomHeightMm - 80, r.ceilingHeightMm || 2700);
@@ -364,11 +412,12 @@ function normalizeRoom(r: Partial<RoomConfig>): RoomConfig {
     autoFraming: r.autoFraming ?? true,
     orientation: r.orientation === 90 ? 90 : 0,
     alignment: r.alignment || 'centered',
-    panelTypeId: r.panelTypeId || 'fibra-min-15',
-    customPanelWeightKgM2: r.customPanelWeightKgM2 || 3.8,
-    profileSystemId: r.profileSystemId || 'T24-38',
-    hangerTypeId: r.hangerTypeId || 'nonius-rigido',
-    anchorTypeId: r.anchorTypeId || 'tassello-acciaio',
+    panelTypeId: migrateLegacyPanelId(r.panelTypeId),
+    customPanelWeightKgM2: r.customPanelWeightKgM2 || 3.2,
+    profileSystemId: migrateLegacyProfileId(r.profileSystemId),
+    hangerTypeId: migrateLegacyHangerId(r.hangerTypeId),
+    anchorTypeId: migrateLegacyAnchorId(r.anchorTypeId),
+    wallAngleId: r.wallAngleId || 'as-3000w',
     hangerSpacingMm: r.hangerSpacingMm || 1200,
     mainRunnerSpacingMm: r.mainRunnerSpacingMm || 1200,
     additionalLoadKgM2: r.additionalLoadKgM2 ?? 1.0,
@@ -404,7 +453,13 @@ function loadInitialProjects(): Project[] {
   return DEFAULT_PROJECTS;
 }
 
-function buildDefaultRoom(id: string, code = 'LOC-01', name = 'Stanza Principale'): RoomConfig {
+function buildDefaultRoom(
+  id: string,
+  code = 'LOC-01',
+  name = 'Stanza Principale',
+  catalog: ArticlesCatalog = DEFAULT_AKIFIX_CEILING_CATALOG
+): RoomConfig {
+  const firstWallAngle = catalog.wallAngles[0];
   return {
     id,
     code,
@@ -421,16 +476,17 @@ function buildDefaultRoom(id: string, code = 'LOC-01', name = 'Stanza Principale
     autoFraming: true,
     orientation: 0,
     alignment: 'centered',
-    panelTypeId: 'fibra-min-15',
-    customPanelWeightKgM2: 3.8,
-    profileSystemId: 'T24-38',
-    hangerTypeId: 'nonius-rigido',
-    anchorTypeId: 'tassello-acciaio',
+    panelTypeId: catalog.panels[0]?.id || '',
+    customPanelWeightKgM2: catalog.panels[0]?.weightKgM2 || 3.0,
+    profileSystemId: catalog.profiles[0]?.id || '',
+    hangerTypeId: catalog.hangers[0]?.id || '',
+    anchorTypeId: catalog.anchors[0]?.id || '',
+    wallAngleId: firstWallAngle?.id || '',
     hangerSpacingMm: 1200,
     mainRunnerSpacingMm: 1200,
     additionalLoadKgM2: 1.0,
     safetyFactor: 1.5,
-    wallAngleWidthMm: 24,
+    wallAngleWidthMm: firstWallAngle?.faceWidthMm || 24,
     stabilityBracingEnabled: false,
     wastePercent: 5,
     fixtures: [],
@@ -476,6 +532,10 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     loadInitialCompanyProfile()
   );
 
+  const [articlesCatalog, setArticlesCatalog] = useState<ArticlesCatalog>(() =>
+    loadInitialArticlesCatalog()
+  );
+
   const { projects, activeProjectId, activeRoomId } = history.present;
 
   useEffect(() => {
@@ -494,6 +554,14 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [companyProfile]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify(articlesCatalog));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [articlesCatalog]);
+
   const updateCompanyProfile = useCallback((patch: Partial<CompanyProfile>) => {
     setCompanyProfile((prev) => normalizeCompanyProfile({ ...prev, ...patch }));
   }, []);
@@ -507,6 +575,218 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       },
     }));
   }, []);
+
+  const upsertCatalogArticle = useCallback(
+    (
+      category: ArticleCategory,
+      item: PanelPreset | ProfilePreset | HangerPreset | AnchorPreset | WallAnglePreset
+    ) => {
+      setArticlesCatalog((prev) => {
+        const upsertList = <T extends { id: string }>(list: T[], entry: T): T[] => {
+          const exists = list.some((x) => x.id === entry.id);
+          return exists ? list.map((x) => (x.id === entry.id ? entry : x)) : [entry, ...list];
+        };
+        switch (category) {
+          case 'pannello':
+            return { ...prev, panels: upsertList(prev.panels, item as PanelPreset) };
+          case 'profilo':
+            return { ...prev, profiles: upsertList(prev.profiles, item as ProfilePreset) };
+          case 'sospensione':
+            return { ...prev, hangers: upsertList(prev.hangers, item as HangerPreset) };
+          case 'fissaggio':
+            return { ...prev, anchors: upsertList(prev.anchors, item as AnchorPreset) };
+          case 'perimetrale':
+          default:
+            return { ...prev, wallAngles: upsertList(prev.wallAngles, item as WallAnglePreset) };
+        }
+      });
+    },
+    []
+  );
+
+  const deleteCatalogArticle = useCallback((category: ArticleCategory, id: string) => {
+    let nextFallbackId = '';
+    let nextWallAngleWidth: number | undefined;
+    setArticlesCatalog((prev) => {
+      let nextCat: ArticlesCatalog;
+      switch (category) {
+        case 'pannello': {
+          const list = prev.panels.filter((x) => x.id !== id);
+          nextFallbackId = list[0]?.id || '';
+          nextCat = { ...prev, panels: list };
+          break;
+        }
+        case 'profilo': {
+          const list = prev.profiles.filter((x) => x.id !== id);
+          nextFallbackId = list[0]?.id || '';
+          nextCat = { ...prev, profiles: list };
+          break;
+        }
+        case 'sospensione': {
+          const list = prev.hangers.filter((x) => x.id !== id);
+          nextFallbackId = list[0]?.id || '';
+          nextCat = { ...prev, hangers: list };
+          break;
+        }
+        case 'fissaggio': {
+          const list = prev.anchors.filter((x) => x.id !== id);
+          nextFallbackId = list[0]?.id || '';
+          nextCat = { ...prev, anchors: list };
+          break;
+        }
+        case 'perimetrale':
+        default: {
+          const list = prev.wallAngles.filter((x) => x.id !== id);
+          nextFallbackId = list[0]?.id || '';
+          nextWallAngleWidth = list[0]?.faceWidthMm;
+          nextCat = { ...prev, wallAngles: list };
+          break;
+        }
+      }
+      return nextCat;
+    });
+
+    setHistory((prev) => ({
+      ...prev,
+      present: {
+        ...prev.present,
+        projects: prev.present.projects.map((p) => ({
+          ...p,
+          rooms: p.rooms.map((r) => {
+            if (category === 'pannello' && r.panelTypeId === id) {
+              return { ...r, panelTypeId: nextFallbackId };
+            }
+            if (category === 'profilo' && r.profileSystemId === id) {
+              return { ...r, profileSystemId: nextFallbackId };
+            }
+            if (category === 'sospensione' && r.hangerTypeId === id) {
+              return { ...r, hangerTypeId: nextFallbackId };
+            }
+            if (category === 'fissaggio' && r.anchorTypeId === id) {
+              return { ...r, anchorTypeId: nextFallbackId };
+            }
+            if (category === 'perimetrale' && r.wallAngleId === id) {
+              return {
+                ...r,
+                wallAngleId: nextFallbackId,
+                wallAngleWidthMm: nextWallAngleWidth ?? r.wallAngleWidthMm,
+              };
+            }
+            return r;
+          }),
+        })),
+      },
+    }));
+  }, []);
+
+  const clearCatalogArticles = useCallback((category?: ArticleCategory) => {
+    setArticlesCatalog((prev) => {
+      if (!category) {
+        return { panels: [], profiles: [], hangers: [], anchors: [], wallAngles: [] };
+      }
+      switch (category) {
+        case 'pannello':
+          return { ...prev, panels: [] };
+        case 'profilo':
+          return { ...prev, profiles: [] };
+        case 'sospensione':
+          return { ...prev, hangers: [] };
+        case 'fissaggio':
+          return { ...prev, anchors: [] };
+        case 'perimetrale':
+        default:
+          return { ...prev, wallAngles: [] };
+      }
+    });
+    setHistory((prev) => ({
+      ...prev,
+      present: {
+        ...prev.present,
+        projects: prev.present.projects.map((p) => ({
+          ...p,
+          rooms: p.rooms.map((r) => ({
+            ...r,
+            panelTypeId: !category || category === 'pannello' ? '' : r.panelTypeId,
+            profileSystemId: !category || category === 'profilo' ? '' : r.profileSystemId,
+            hangerTypeId: !category || category === 'sospensione' ? '' : r.hangerTypeId,
+            anchorTypeId: !category || category === 'fissaggio' ? '' : r.anchorTypeId,
+            wallAngleId: !category || category === 'perimetrale' ? '' : r.wallAngleId,
+          })),
+        })),
+      },
+    }));
+  }, []);
+
+  const importAkifixCeilingCatalog = useCallback(() => {
+    const fresh = cloneArticlesCatalog(DEFAULT_AKIFIX_CEILING_CATALOG);
+    setArticlesCatalog(fresh);
+    setHistory((prev) => ({
+      ...prev,
+      present: {
+        ...prev.present,
+        projects: prev.present.projects.map((p) => ({
+          ...p,
+          rooms: p.rooms.map((r) => ({
+            ...r,
+            panelTypeId: fresh.panels.some((x) => x.id === r.panelTypeId)
+              ? r.panelTypeId
+              : fresh.panels[0]?.id || '',
+            profileSystemId: fresh.profiles.some((x) => x.id === r.profileSystemId)
+              ? r.profileSystemId
+              : fresh.profiles[0]?.id || '',
+            hangerTypeId: fresh.hangers.some((x) => x.id === r.hangerTypeId)
+              ? r.hangerTypeId
+              : fresh.hangers[0]?.id || '',
+            anchorTypeId: fresh.anchors.some((x) => x.id === r.anchorTypeId)
+              ? r.anchorTypeId
+              : fresh.anchors[0]?.id || '',
+            wallAngleId: fresh.wallAngles.some((x) => x.id === r.wallAngleId)
+              ? r.wallAngleId
+              : fresh.wallAngles[0]?.id || '',
+          })),
+        })),
+      },
+    }));
+  }, []);
+
+  const exportArticlesCatalogJson = useCallback(() => {
+    return JSON.stringify(
+      {
+        source: 'Akifix Ceiling Catalog',
+        exportedAt: new Date().toISOString(),
+        articlesCatalog,
+      },
+      null,
+      2
+    );
+  }, [articlesCatalog]);
+
+  const importArticlesCatalogJson = useCallback(
+    (raw: string): { ok: boolean; count?: number; error?: string } => {
+      try {
+        const parsed = JSON.parse(raw);
+        const candidate =
+          parsed && typeof parsed === 'object' && (parsed as { articlesCatalog?: unknown }).articlesCatalog
+            ? (parsed as { articlesCatalog: unknown }).articlesCatalog
+            : parsed;
+        if (!candidate || typeof candidate !== 'object') {
+          return { ok: false, error: 'Formato JSON catalogo articoli non valido.' };
+        }
+        const normalized = normalizeArticlesCatalog(candidate);
+        const count =
+          normalized.panels.length +
+          normalized.profiles.length +
+          normalized.hangers.length +
+          normalized.anchors.length +
+          normalized.wallAngles.length;
+        setArticlesCatalog(normalized);
+        return { ok: true, count };
+      } catch {
+        return { ok: false, error: 'Impossibile leggere il file JSON del catalogo articoli.' };
+      }
+    },
+    []
+  );
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) || projects[0] || null,
@@ -526,19 +806,19 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       activeProject
         ? activeProject.rooms.map((room) => ({
             room,
-            result: calculateRoomStructural(room),
+            result: calculateRoomStructural(room, articlesCatalog),
           }))
         : [],
-    [activeProject]
+    [activeProject, articlesCatalog]
   );
 
   const roomResult = useMemo(() => {
     if (!activeRoom) return null;
     return (
       projectRoomResults.find((item) => item.room.id === activeRoom.id)?.result ||
-      calculateRoomStructural(activeRoom)
+      calculateRoomStructural(activeRoom, articlesCatalog)
     );
-  }, [projectRoomResults, activeRoom]);
+  }, [projectRoomResults, activeRoom, articlesCatalog]);
 
   const commitMutation = (
     updater: (present: HistorySnapshot) => HistorySnapshot | null,
@@ -638,7 +918,7 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const now = new Date();
     const id = `comm-${Date.now()}`;
     const roomId = `room-${Date.now()}`;
-    const defaultRoom = buildDefaultRoom(roomId);
+    const defaultRoom = buildDefaultRoom(roomId, 'LOC-01', 'Stanza Principale', articlesCatalog);
     commitMutation((present) => {
       const newProj: Project = {
         id,
@@ -749,7 +1029,7 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             observer: undefined,
             priceOverrides: { ...curRoom.priceOverrides },
           }
-        : buildDefaultRoom(newId, code, name);
+        : buildDefaultRoom(newId, code, name, articlesCatalog);
       return {
         ...present,
         projects: present.projects.map((p) =>
@@ -853,13 +1133,23 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               const isManualFramingTouch =
                 'orientation' in patch ||
                 'alignment' in patch ||
+                'profileSystemId' in patch ||
                 'hangerTypeId' in patch ||
                 'hangerSpacingMm' in patch ||
+                'anchorTypeId' in patch ||
+                'wallAngleId' in patch ||
+                'wallAngleWidthMm' in patch ||
                 'stabilityBracingEnabled' in patch ||
                 ('observer' in patch && Object.keys(patch).length === 1);
 
-              if (merged.autoFraming && !isManualFramingTouch) {
-                merged = { ...merged, ...computeAutoFramingPatch(merged) };
+              const isPanelChanged =
+                'panelTypeId' in patch && patch.panelTypeId !== r.panelTypeId;
+
+              if (isPanelChanged) {
+                merged.autoFraming = true;
+                merged = { ...merged, ...computeAutoFramingPatch(merged, articlesCatalog) };
+              } else if (merged.autoFraming && !isManualFramingTouch) {
+                merged = { ...merged, ...computeAutoFramingPatch(merged, articlesCatalog) };
               }
               return merged;
             }),
@@ -885,7 +1175,7 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               return {
                 ...r,
                 autoFraming: true,
-                ...computeAutoFramingPatch(r),
+                ...computeAutoFramingPatch(r, articlesCatalog),
               };
             }),
           };
@@ -946,21 +1236,23 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const exportBackupPayload = useCallback(() => {
     return JSON.stringify(
       {
-        version: 2,
+        version: 3,
         exportedAt: new Date().toISOString(),
         companyProfile,
+        articlesCatalog,
         projects,
       },
       null,
       2
     );
-  }, [companyProfile, projects]);
+  }, [companyProfile, articlesCatalog, projects]);
 
   const importProjectsJson = (raw: string): { ok: boolean; error?: string } => {
     try {
       const parsed = JSON.parse(raw);
       let rawProjects: unknown = null;
       let importedCompany: CompanyProfile | null = null;
+      let importedCatalog: ArticlesCatalog | null = null;
 
       if (Array.isArray(parsed)) {
         rawProjects = parsed;
@@ -969,6 +1261,11 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if ((parsed as { companyProfile?: unknown }).companyProfile) {
           importedCompany = normalizeCompanyProfile(
             (parsed as { companyProfile: unknown }).companyProfile
+          );
+        }
+        if ((parsed as { articlesCatalog?: unknown }).articlesCatalog) {
+          importedCatalog = normalizeArticlesCatalog(
+            (parsed as { articlesCatalog: unknown }).articlesCatalog
           );
         }
       }
@@ -986,6 +1283,9 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       if (importedCompany) {
         setCompanyProfile(importedCompany);
+      }
+      if (importedCatalog) {
+        setArticlesCatalog(importedCatalog);
       }
 
       commitMutation(() => ({
@@ -1016,6 +1316,13 @@ export const ProjectsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         roomResult,
         projectRoomResults,
         companyProfile,
+        articlesCatalog,
+        upsertCatalogArticle,
+        deleteCatalogArticle,
+        clearCatalogArticles,
+        importAkifixCeilingCatalog,
+        importArticlesCatalogJson,
+        exportArticlesCatalogJson,
         updateCompanyProfile,
         saveRoomPricesToGlobalList,
         applyGlobalPricesToActiveRoom,

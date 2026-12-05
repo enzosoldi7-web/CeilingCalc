@@ -1,4 +1,4 @@
-import { FIXTURE_CATALOG, PROFILE_PRESETS } from './catalog';
+import { FIXTURE_CATALOG } from './catalog';
 import { getCurvedWallOutline } from './obstacleGeometry';
 import { buildRoomGeometry, evaluateWallOpeningPlacement } from './roomGeometry';
 import { Point2D, Project, RoomConfig, StructuralResult } from '../types/ceiling';
@@ -155,7 +155,7 @@ export function generateRoomDxf(
   const Lx = Math.max(600, room.lengthMm);
   const Ly = Math.max(600, room.widthMm);
   const geom = buildRoomGeometry(room, 28);
-  const profile = PROFILE_PRESETS[room.profileSystemId];
+  const profile = result.resolvedProfile;
 
   const layers: Array<{ name: string; color: number }> = [
     { name: 'MURI_PERIMETRALI', color: 7 },

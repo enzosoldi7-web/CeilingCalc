@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FIXTURE_CATALOG, PROFILE_PRESETS } from '../engine/catalog';
+import { FIXTURE_CATALOG } from '../engine/catalog';
 import { getObstacleWorldAabb } from '../engine/obstacleGeometry';
 import { buildRoomGeometry, evaluateWallOpeningPlacement } from '../engine/roomGeometry';
 import { RoomConfig, StructuralResult } from '../types/ceiling';
@@ -38,7 +38,7 @@ export const VerticalSectionSvg: React.FC<VerticalSectionSvgProps> = ({
 
   const roomH = result.effectiveRoomHeightMm;
   const ceilH = result.effectiveCeilingHeightMm;
-  const profile = PROFILE_PRESETS[room.profileSystemId];
+  const profile = result.resolvedProfile;
 
   // Filter cells intersecting the active slice plane
   const sliceCells = result.cells.filter((cell) => {
